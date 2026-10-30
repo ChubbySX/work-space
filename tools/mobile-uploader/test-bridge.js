@@ -236,6 +236,31 @@ function cleanup(){ srv.close(); try { fs.unlinkSync(path.join(sibDir,"leak.txt"
     r = await req("GET", "/monitor-data", null, null);
     ok("lastOp" in JSON.parse(r.body), "monitor-data lastOp field");
 
+    // --- /auto-process + /publish-status: 手机端「推新至线上」自动处理 ---
+    // 先等上一句 /process 的分离进程退场，避免 procRunning 未释放
+    for (let i = 0; i < 20; i++){
+      r = await req("GET", "/publish-status", null, "t-ok");
+      if (JSON.parse(r.body).phase === "idle") break;
+      await new Promise(res => setTimeout(res, 500));
+    }
+    r = await req("POST", "/auto-process?publish=1", null, "t-bad");
+    eq(r.code, 401, "auto-process 401");
+    r = await req("GET", "/publish-status", null, "t-bad");
+    eq(r.code, 401, "publish-status 401");
+    r = await req("POST", "/auto-process?publish=0", null, "t-ok");
+    ok(r.code === 200 && r.body.indexOf('"ok"') >= 0, "auto-process publish=0 200");
+    let ps = { phase: "", running: false };
+    for (let i = 0; i < 20; i++){
+      r = await req("GET", "/publish-status", null, "t-ok");
+      ps = JSON.parse(r.body);
+      ok("phase" in ps && "running" in ps && "autoRun" in ps && "lastOp" in ps, "publish-status fields");
+      if (ps.autoRun && ps.autoRun.finished && !ps.running) break;
+      await new Promise(res => setTimeout(res, 500));
+    }
+    ok(ps.autoRun && ps.autoRun.finished === true, "autoRun finished after publish=0");
+    eq(ps.autoRun.publish, false, "autoRun publish flag false");
+    ok(ps.phase === "idle", "publish-status phase idle after done");
+
     console.log("bridge OK (" + checks + " checks)");
     cleanup();
     process.exit(0);
