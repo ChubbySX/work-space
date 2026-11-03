@@ -463,6 +463,15 @@ function showTab(name) {
   $tabUp.classList.toggle("on", name === 'up');
   $tabHist.classList.toggle("on", name === 'hist');
   $tabLedger.classList.toggle("on", name === 'ledger');
+  // 非"上传"tab 时隐藏上传专属 UI（站点选择/配置/工具栏/指令区/文件选择器）
+  var hideUpload = name !== 'up';
+  ['.sitesel', '.cfg', '.toolbar', '.cmd', '.pick', '#autoSt'].forEach(function(sel) {
+    var el = document.querySelector(sel);
+    if (el) el.style.display = hideUpload ? 'none' : '';
+  });
+  // 标题随 tab 切换
+  var h1 = document.querySelector('h1');
+  if (h1) h1.textContent = name === 'ledger' ? '💰 记账' : name === 'hist' ? '📜 上传历史' : '📷 上传到网站';
   if (name === 'hist') loadHist();
   if (name === 'ledger' && window.initLedgerTab) initLedgerTab();
 }

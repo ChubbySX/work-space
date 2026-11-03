@@ -1,4 +1,4 @@
-// ledger.js — 记账 tab 逻辑（PWA 手机端）
+// ledger.js — 记账 tab（方案 B：大数字仪表盘 + 底部展开表单）
 // 纯函数 buildRecord / formatAmount 可在 Node.js 测试；浏览器端逻辑在 document 检测块内。
 'use strict';
 
@@ -6,17 +6,20 @@
 
 function buildRecord(form) {
   var type = form.type;
-  var record = { type: type, date: form.date, amount: parseFloat(form.amount) };
-  if (form.item) record.item = form.item;
-  if (form.category) record.category = form.category;
-  if (form.note) record.note = form.note;
+  var record = { type: type, date: form.date };
   if (type === 'installment') {
     record.total = parseFloat(form.total);
     record.periods = parseInt(form.periods, 10);
+    if (form.item) record.item = form.item;
     if (form.paidMonths) {
-      record.paidMonths = form.paidMonths.split(',').map(function(s) { return s.trim(); }).filter(function(s) { return s; });
+      record.paidMonths = String(form.paidMonths).split(',').map(function(s) { return s.trim(); }).filter(Boolean);
     }
+  } else {
+    record.amount = parseFloat(form.amount);
+    if (form.item) record.item = form.item;
   }
+  if (form.category) record.category = form.category;
+  if (form.note) record.note = form.note;
   return record;
 }
 
@@ -28,64 +31,172 @@ function formatAmount(n) {
 
 if (typeof document !== 'undefined') {
   var $ledger = document.getElementById('ledger');
+  var _cssInjected = false;
+  var _selType = 'expense'; // 默认选中"消费"
 
   // 自包含工具函数（不依赖 app.js 的 const 作用域变量）
   function lUrl() { return document.getElementById('url').value.replace(/\/+$/, ''); }
   function lTok() { return document.getElementById('tok').value; }
   function lHdr() { return { 'Authorization': 'Bearer ' + lTok(), 'Content-Type': 'application/json' }; }
 
-  function initLedgerTab() {
-    $ledger.innerHTML =
-      '<div style="margin-bottom:12px">'
-      + '<select id="lType" style="width:100%;padding:9px;border:1px solid #444;border-radius:6px;background:#1a1a2a;color:#eee;box-sizing:border-box;margin-bottom:8px">'
-      + '<option value="income">收入</option>'
-      + '<option value="expense">支出</option>'
-      + '<option value="purchase">物品购买</option>'
-      + '<option value="installment">分期消费</option>'
-      + '</select>'
-      + '<input type="date" id="lDate" style="width:100%;padding:9px;border:1px solid #444;border-radius:6px;background:#1a1a2a;color:#eee;box-sizing:border-box;margin-bottom:8px">'
-      + '<input type="number" id="lAmount" placeholder="金额" step="0.01" style="width:100%;padding:9px;border:1px solid #444;border-radius:6px;background:#1a1a2a;color:#eee;box-sizing:border-box;margin-bottom:8px">'
-      + '<input type="text" id="lItem" placeholder="物品名称（物品/分期必填）" style="width:100%;padding:9px;border:1px solid #444;border-radius:6px;background:#1a1a2a;color:#eee;box-sizing:border-box;margin-bottom:8px">'
-      + '<input type="text" id="lCategory" placeholder="分类（如：餐饮/交通/工资）" style="width:100%;padding:9px;border:1px solid #444;border-radius:6px;background:#1a1a2a;color:#eee;box-sizing:border-box;margin-bottom:8px">'
-      + '<input type="text" id="lNote" placeholder="备注" style="width:100%;padding:9px;border:1px solid #444;border-radius:6px;background:#1a1a2a;color:#eee;box-sizing:border-box;margin-bottom:8px">'
-      + '<div id="lInstFields" hidden>'
-      + '<input type="number" id="lTotal" placeholder="分期总额" step="0.01" style="width:100%;padding:9px;border:1px solid #444;border-radius:6px;background:#1a1a2a;color:#eee;box-sizing:border-box;margin-bottom:8px">'
-      + '<input type="number" id="lPeriods" placeholder="期数（如12）" style="width:100%;padding:9px;border:1px solid #444;border-radius:6px;background:#1a1a2a;color:#eee;box-sizing:border-box;margin-bottom:8px">'
-      + '<input type="text" id="lPaidMonths" placeholder="已还月份（逗号分隔，如 2026-10,2026-11）" style="width:100%;padding:9px;border:1px solid #444;border-radius:6px;background:#1a1a2a;color:#eee;box-sizing:border-box;margin-bottom:8px">'
-      + '</div>'
-      + '<button id="lSubmit" style="width:100%;padding:11px;border:none;border-radius:6px;background:#3a5;color:#fff;font-size:15px;font-weight:600">提交记录</button>'
-      + '<div id="lMsg" style="font-size:12px;margin-top:8px;min-height:16px"></div>'
-      + '</div>'
-      + '<div id="lResults" style="margin-top:12px"></div>'
-      + '<div id="lRecords" style="margin-top:12px"></div>';
+  var TYPE_META = {
+    income:      { icon: '🟢', label: '收入', cls: 'l-income' },
+    expense:     { icon: '🔴', label: '消费', cls: 'l-expense' },
+    purchase:    { icon: '🟡', label: '购买', cls: 'l-purchase' },
+    installment: { icon: '🔵', label: '分期', cls: 'l-installment' }
+  };
 
-    // 类型切换：分期显示额外字段
-    document.getElementById('lType').addEventListener('change', function() {
-      document.getElementById('lInstFields').hidden = (this.value !== 'installment');
-    });
-
-    // 提交
-    document.getElementById('lSubmit').addEventListener('click', submitLedger);
-
-    // 默认日期=今天
-    document.getElementById('lDate').value = new Date().toISOString().slice(0, 10);
-
-    // 加载结果
-    loadLedgerResults();
+  // ── CSS 注入（只一次） ──
+  function injectCss() {
+    if (_cssInjected) return;
+    _cssInjected = true;
+    var s = document.createElement('style');
+    s.textContent = [
+      '.l-hero{text-align:center;padding:20px 0 16px}',
+      '.l-hero-label{font-size:13px;color:#9aa;margin-bottom:4px}',
+      '.l-hero-amount{font-size:36px;font-weight:700}',
+      '.l-hero-amount.pos{color:#8ee09c}',
+      '.l-hero-amount.neg{color:#e85555}',
+      '.l-stats{display:flex;gap:8px;margin-bottom:16px}',
+      '.l-stat{flex:1;background:#1a1a2a;border:1px solid #333;border-radius:8px;padding:10px;text-align:center}',
+      '.ls-l{display:block;font-size:11px;color:#9aa;margin-bottom:4px}',
+      '.ls-v{display:block;font-size:15px;font-weight:600}',
+      '.ls-v.l-income{color:#5ad676}',
+      '.ls-v.l-expense{color:#e85555}',
+      '.ls-v.l-installment{color:#e8b442}',
+      '.l-section-title{font-size:14px;font-weight:600;margin:16px 0 8px;color:#cde}',
+      '.l-card{background:#1a1a2a;border:1px solid #333;border-radius:8px;padding:10px 12px;margin:8px 0}',
+      '.l-card-top{display:flex;align-items:center;gap:6px}',
+      '.l-card-icon{font-size:14px}',
+      '.l-card-type{font-size:12px;color:#9aa;flex:1}',
+      '.l-card-amount{font-size:16px;font-weight:600}',
+      '.l-card-amount.l-income{color:#5ad676}',
+      '.l-card-amount.l-expense{color:#e85555}',
+      '.l-card-amount.l-purchase{color:#e8b442}',
+      '.l-card-amount.l-installment{color:#6c9ce8}',
+      '.l-card-meta{font-size:12px;color:#9aa;margin-top:4px}',
+      '.l-card-bar{height:4px;background:#333;border-radius:2px;margin-top:6px;overflow:hidden}',
+      '.l-card-bar-fill{height:100%;background:#6c9ce8}',
+      '.l-add-btn{width:100%;padding:12px;border:none;border-radius:8px;background:#3a5;color:#fff;font-size:15px;font-weight:600;margin:16px 0 8px}',
+      '.l-add-btn:active{background:#2d8f49}',
+      '.l-form{background:#1a1a2a;border:1px solid #444;border-radius:10px;padding:14px;margin:8px 0}',
+      '.l-pills{display:flex;gap:6px;margin-bottom:12px}',
+      '.l-pill{flex:1;padding:9px 4px;border:1px solid #444;border-radius:8px;background:#222236;color:#9aa;font-size:13px;cursor:pointer;text-align:center}',
+      '.l-pill.on{font-weight:600}',
+      '.l-pill.on[data-type="income"]{background:#2a4;color:#5ad676;border-color:#3a5}',
+      '.l-pill.on[data-type="expense"]{background:#422;color:#e85555;border-color:#633}',
+      '.l-pill.on[data-type="purchase"]{background:#442;color:#e8b442;border-color:#663}',
+      '.l-pill.on[data-type="installment"]{background:#234;color:#6c9ce8;border-color:#346}',
+      '.l-field{width:100%;padding:9px;border:1px solid #444;border-radius:6px;background:#222236;color:#eee;box-sizing:border-box;margin-bottom:8px}',
+      '.l-field[hidden]{display:none}',
+      '.l-submit{width:100%;padding:11px;border:none;border-radius:6px;background:#3a5;color:#fff;font-size:15px;font-weight:600}',
+      '.l-submit:disabled{background:#455}',
+      '.l-msg{font-size:12px;margin-top:8px;min-height:16px}',
+      '.l-empty{text-align:center;color:#9aa;padding:20px 0;font-size:13px}'
+    ].join('\n');
+    document.head.appendChild(s);
   }
 
-  function submitLedger() {
+  // ── 初始化 tab ──
+  function initLedgerTab() {
+    injectCss();
+    _selType = 'expense';
+    $ledger.innerHTML =
+      '<div class="l-hero">'
+      + '<div class="l-hero-label">本月可用余额</div>'
+      + '<div class="l-hero-amount" id="lHero">—</div>'
+      + '</div>'
+      + '<div class="l-stats" id="lStats"></div>'
+      + '<div class="l-section-title">📋 最近记录</div>'
+      + '<div id="lRecent"><div class="l-empty">加载中…</div></div>'
+      + '<button class="l-add-btn" id="lAddBtn">✏️ 记一笔</button>'
+      + '<div class="l-form" id="lForm" hidden></div>';
+
+    document.getElementById('lAddBtn').addEventListener('click', toggleForm);
+    loadResults();
+    loadRecent();
+  }
+
+  // ── 展开/收起表单 ──
+  function toggleForm() {
+    var form = document.getElementById('lForm');
+    var btn = document.getElementById('lAddBtn');
+    if (form.hidden) {
+      renderForm(form);
+      form.hidden = false;
+      btn.textContent = '收起表单';
+    } else {
+      form.hidden = true;
+      btn.textContent = '✏️ 记一笔';
+    }
+  }
+
+  function renderForm(container) {
+    var pills = Object.keys(TYPE_META).map(function(t) {
+      var m = TYPE_META[t];
+      return '<button class="l-pill' + (t === _selType ? ' on' : '') + '" data-type="' + t + '">'
+        + m.icon + ' ' + m.label + '</button>';
+    }).join('');
+
+    container.innerHTML = pills
+      + '<input type="date" class="l-field" id="lDate">'
+      + '<input type="number" class="l-field" id="lAmount" placeholder="金额" step="0.01">'
+      + '<input type="text" class="l-field" id="lItem" placeholder="物品名称">'
+      + '<input type="text" class="l-field" id="lCategory" placeholder="分类（如餐饮/交通/工资）">'
+      + '<input type="text" class="l-field" id="lNote" placeholder="备注">'
+      + '<div id="lInstFields" hidden>'
+      + '<input type="number" class="l-field" id="lTotal" placeholder="分期总额" step="0.01">'
+      + '<input type="number" class="l-field" id="lPeriods" placeholder="期数（如12）">'
+      + '<input type="text" class="l-field" id="lPaidMonths" placeholder="已还月份（逗号分隔，如2026-10,2026-11）">'
+      + '</div>'
+      + '<button class="l-submit" id="lSubmit">提交记录</button>'
+      + '<div class="l-msg" id="lMsg"></div>';
+
+    // pill 切换
+    var nodes = container.querySelectorAll('.l-pill');
+    for (var i = 0; i < nodes.length; i++) {
+      nodes[i].addEventListener('click', function() {
+        _selType = this.getAttribute('data-type');
+        for (var j = 0; j < nodes.length; j++) nodes[j].classList.remove('on');
+        this.classList.add('on');
+        syncFields();
+      });
+    }
+    // 提交
+    document.getElementById('lSubmit').addEventListener('click', submit);
+    // 默认日期=今天
+    document.getElementById('lDate').value = new Date().toISOString().slice(0, 10);
+    syncFields();
+  }
+
+  // 按类型显示/隐藏字段
+  function syncFields() {
+    var t = _selType;
+    var amt = document.getElementById('lAmount');
+    var item = document.getElementById('lItem');
+    var inst = document.getElementById('lInstFields');
+    if (amt) {
+      amt.hidden = (t === 'installment');
+      if (t !== 'installment') amt.placeholder = '金额';
+    }
+    if (inst) inst.hidden = (t !== 'installment');
+    if (item) {
+      item.placeholder = (t === 'purchase' || t === 'installment') ? '物品名称（必填）' : '物品名称（选填）';
+    }
+  }
+
+  // ── 提交 ──
+  function submit() {
     var msg = document.getElementById('lMsg');
-    var type = document.getElementById('lType').value;
     var form = {
-      type: type,
+      type: _selType,
       date: document.getElementById('lDate').value,
       amount: document.getElementById('lAmount').value,
       item: document.getElementById('lItem').value,
       category: document.getElementById('lCategory').value,
       note: document.getElementById('lNote').value
     };
-    if (type === 'installment') {
+    if (_selType === 'installment') {
       form.total = document.getElementById('lTotal').value;
       form.periods = document.getElementById('lPeriods').value;
       form.paidMonths = document.getElementById('lPaidMonths').value;
@@ -99,12 +210,17 @@ if (typeof document !== 'undefined') {
       body: JSON.stringify({ type: 'ledger', record: record })
     }).then(function(r) { return r.json(); }).then(function(j) {
       if (j.ok) {
+        var m = TYPE_META[j.record.type] || {};
+        var val = j.record.amount || j.record.total || 0;
         msg.style.color = '#5ad676';
-        msg.textContent = '✓ 已保存（' + j.record.type + ' ¥' + j.record.amount + '）';
-        // 清空金额和备注
+        msg.textContent = '✓ 已保存 ' + m.icon + ' ' + m.label + ' ' + formatAmount(val);
+        // 清空输入
         document.getElementById('lAmount').value = '';
+        document.getElementById('lItem').value = '';
         document.getElementById('lNote').value = '';
-        loadLedgerResults();
+        // 刷新仪表盘
+        loadResults();
+        loadRecent();
       } else {
         msg.style.color = '#e85555';
         msg.textContent = '✖ ' + (j.errors ? j.errors.join('；') : '提交失败');
@@ -115,70 +231,91 @@ if (typeof document !== 'undefined') {
     });
   }
 
-  function loadLedgerResults() {
-    var el = document.getElementById('lResults');
-    if (!el) return;
-    el.innerHTML = '<div class="empty">加载中…</div>';
+  // ── 加载汇总（仪表盘） ──
+  function loadResults() {
     fetch(lUrl() + '/ledger/results', { headers: lHdr() })
       .then(function(r) { return r.json(); })
-      .then(function(j) { renderResults(j, el); })
-      .catch(function() { el.innerHTML = '<div class="empty">无法连接服务器</div>'; });
+      .then(function(j) { renderDashboard(j); })
+      .catch(function() {
+        var hero = document.getElementById('lHero');
+        if (hero) { hero.textContent = '—'; hero.className = 'l-hero-amount'; }
+      });
   }
 
-  function renderResults(j, el) {
+  function renderDashboard(j) {
     var c = j.current || {};
-    var html = '<div class="row" style="border-color:#3a5">'
-      + '<div style="font-weight:600;font-size:15px;margin-bottom:6px">📊 ' + (j.month || '') + ' 月概览</div>'
-      + '<div style="display:flex;gap:12px;flex-wrap:wrap">'
-      + '<span style="color:#5ad676">收入 ' + formatAmount(c.income || 0) + '</span>'
-      + '<span style="color:#e85555">支出 ' + formatAmount(c.expense || 0) + '</span>'
-      + '<span style="color:#e8b442">分期待还 ' + formatAmount(c.installmentDue || 0) + '</span>'
-      + '<span style="color:#8ee09c;font-weight:600">可用 ' + formatAmount(c.available || 0) + '</span>'
-      + '</div></div>';
-
-    // 近6月余额
-    if (j.monthly && j.monthly.length) {
-      html += '<div class="row"><div style="font-weight:600;margin-bottom:6px">📅 近 6 月余额</div>';
-      j.monthly.forEach(function(m) {
-        html += '<div style="display:flex;justify-content:space-between;font-size:13px;padding:3px 0;border-bottom:1px solid #2a2a3a">'
-          + '<span>' + m.month + '</span>'
-          + '<span style="color:' + (m.available >= 0 ? '#8ee09c' : '#e85555') + '">' + formatAmount(m.available || 0) + '</span>'
-          + '</div>';
-      });
-      html += '</div>';
+    var avail = c.available || 0;
+    var hero = document.getElementById('lHero');
+    if (hero) {
+      hero.textContent = formatAmount(avail);
+      hero.className = 'l-hero-amount ' + (avail >= 0 ? 'pos' : 'neg');
     }
-
-    // 物品均摊
-    if (j.amortizations && j.amortizations.length) {
-      html += '<div class="row"><div style="font-weight:600;margin-bottom:6px">📱 物品日均摊</div>';
-      j.amortizations.forEach(function(a) {
-        html += '<div style="font-size:13px;padding:4px 0;border-bottom:1px solid #2a2a3a">'
-          + '<div>' + (a.item || '未命名') + ' — ' + formatAmount(a.amount) + '</div>'
-          + '<div style="color:#9aa">' + (a.days || 0) + ' 天 → ' + (a.daily ? formatAmount(a.daily) + '/天' : '-') + '</div>'
-          + '</div>';
-      });
-      html += '</div>';
+    var stats = document.getElementById('lStats');
+    if (stats) {
+      stats.innerHTML =
+        statCell('收入', c.income || 0, 'l-income')
+        + statCell('支出', c.expense || 0, 'l-expense')
+        + statCell('分期待还', c.installmentDue || 0, 'l-installment');
     }
-
-    // 分期消费
-    if (j.installments && j.installments.length) {
-      html += '<div class="row"><div style="font-weight:600;margin-bottom:6px">💳 分期消费</div>';
-      j.installments.forEach(function(i) {
-        var f = i.future || {};
-        html += '<div style="font-size:13px;padding:4px 0;border-bottom:1px solid #2a2a3a">'
-          + '<div>' + (i.item || '未命名') + ' — ' + formatAmount(i.total) + ' / ' + i.periods + ' 期</div>'
-          + '<div style="color:#9aa">已还 ' + (i.paidMonths ? i.paidMonths.length : 0) + ' 期，待还 ' + formatAmount(f.totalFuture || 0) + '</div>'
-          + '</div>';
-      });
-      html += '</div>';
-    }
-
-    el.innerHTML = html;
   }
 
-  // 暴露给 app.js tab 切换调用
+  function statCell(label, val, cls) {
+    return '<div class="l-stat"><span class="ls-l">' + label + '</span><span class="ls-v ' + cls + '">'
+      + formatAmount(val) + '</span></div>';
+  }
+
+  // ── 加载最近记录 ──
+  function loadRecent() {
+    var el = document.getElementById('lRecent');
+    if (!el) return;
+    fetch(lUrl() + '/ledger/records', { headers: lHdr() })
+      .then(function(r) { return r.json(); })
+      .then(function(records) { renderRecent(records, el); })
+      .catch(function() { el.innerHTML = '<div class="l-empty">无法加载记录</div>'; });
+  }
+
+  function renderRecent(records, el) {
+    if (!records || !records.length) {
+      el.innerHTML = '<div class="l-empty">还没有记录，点「记一笔」开始</div>';
+      return;
+    }
+    records.sort(function(a, b) { return (b.date || '').localeCompare(a.date || ''); });
+    var recent = records.slice(0, 5);
+    el.innerHTML = recent.map(function(r) { return cardHtml(r); }).join('');
+  }
+
+  function cardHtml(r) {
+    var m = TYPE_META[r.type] || { icon: '⚪', label: r.type, cls: '' };
+    var amount = r.amount;
+    var meta = '';
+    var extra = '';
+
+    if (r.type === 'installment') {
+      amount = r.total;
+      var paid = (r.paidMonths || []).length;
+      var pct = r.periods > 0 ? Math.round(paid / r.periods * 100) : 0;
+      meta = (r.item || '') + ' · ' + paid + '/' + r.periods + '期';
+      extra = '<div class="l-card-bar"><div class="l-card-bar-fill" style="width:' + pct + '%"></div></div>';
+    } else if (r.type === 'purchase') {
+      meta = (r.item || '') + ' · ' + (r.category || '');
+    } else {
+      meta = (r.category || '') + ' · ' + (r.date || '').slice(5);
+    }
+
+    return '<div class="l-card">'
+      + '<div class="l-card-top">'
+      + '<span class="l-card-icon">' + m.icon + '</span>'
+      + '<span class="l-card-type">' + m.label + '</span>'
+      + '<span class="l-card-amount ' + m.cls + '">' + formatAmount(amount || 0) + '</span>'
+      + '</div>'
+      + '<div class="l-card-meta">' + meta + '</div>'
+      + extra
+      + '</div>';
+  }
+
+  // 暴露给 app.js
   window.initLedgerTab = initLedgerTab;
-  window.loadLedgerResults = loadLedgerResults;
+  window.loadLedgerResults = loadResults;
 }
 
 // ── Node.js 导出（测试用） ──
