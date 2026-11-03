@@ -307,8 +307,11 @@ if (typeof document !== 'undefined') {
           msg.style.color = '#5ad676';
           msg.textContent = '✓ 已修改 ' + m.icon + ' ' + m.label + ' ' + formatAmount(val);
           _editingId = null;
-          var submitBtn = document.getElementById('lSubmit');
-          if (submitBtn) submitBtn.textContent = '提交记录';
+          // 收起表单，防止误操作重复提交
+          var formEl = document.getElementById('lForm');
+          var addBtn = document.getElementById('lAddBtn');
+          if (formEl) formEl.hidden = true;
+          if (addBtn) addBtn.textContent = '✏️ 记一笔';
           loadResults();
           loadRecent();
         } else {
