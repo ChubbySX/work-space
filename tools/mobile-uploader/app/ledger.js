@@ -30,7 +30,7 @@ function formatAmount(n) {
 // ── 浏览器端逻辑 ──
 
 if (typeof document !== 'undefined') {
-  var $ledger = document.getElementById('ledger');
+  var _ledgerEl = document.getElementById('ledger');
   var _cssInjected = false;
   var _selType = 'expense'; // 默认选中"消费"
 
@@ -101,7 +101,7 @@ if (typeof document !== 'undefined') {
   function initLedgerTab() {
     injectCss();
     _selType = 'expense';
-    $ledger.innerHTML =
+    _ledgerEl.innerHTML =
       '<div class="l-hero">'
       + '<div class="l-hero-label">本月可用余额</div>'
       + '<div class="l-hero-amount" id="lHero">—</div>'
