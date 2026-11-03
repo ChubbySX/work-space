@@ -5,8 +5,10 @@ const $tok = document.getElementById("tok");
 const $file = document.getElementById("file");
 const $stage = document.getElementById("stage");
 const $hist = document.getElementById("hist");
+const $ledger = document.getElementById("ledger");
 const $tabUp = document.getElementById("tabUp");
 const $tabHist = document.getElementById("tabHist");
+const $tabLedger = document.getElementById("tabLedger");
 const $prefix = document.getElementById("prefix");
 const $nameAll = document.getElementById("nameAll");
 const $applyAll = document.getElementById("applyAll");
@@ -454,12 +456,19 @@ $allBtn.addEventListener("click", () => {
 });
 
 // ---- 历史 tab ----
-$tabUp.addEventListener("click", () => { $stage.hidden = false; $hist.hidden = true; $tabUp.classList.add("on"); $tabHist.classList.remove("on"); });
-$tabHist.addEventListener("click", () => {
-  $stage.hidden = true; $hist.hidden = false;
-  $tabUp.classList.remove("on"); $tabHist.classList.add("on");
-  loadHist();
-});
+function showTab(name) {
+  $stage.hidden = name !== 'up';
+  $hist.hidden = name !== 'hist';
+  $ledger.hidden = name !== 'ledger';
+  $tabUp.classList.toggle("on", name === 'up');
+  $tabHist.classList.toggle("on", name === 'hist');
+  $tabLedger.classList.toggle("on", name === 'ledger');
+  if (name === 'hist') loadHist();
+  if (name === 'ledger' && window.initLedgerTab) initLedgerTab();
+}
+$tabUp.addEventListener("click", () => showTab('up'));
+$tabHist.addEventListener("click", () => showTab('hist'));
+$tabLedger.addEventListener("click", () => showTab('ledger'));
 function loadHist(){
   $hist.innerHTML = '<div class="empty">加载中…</div>';
   fetch(api() + "/history" + siteQsLead(), { headers: httphdr() })
@@ -486,8 +495,7 @@ $file.addEventListener("change", () => {
   batchOk = 0; autoFired = false; // 新一批：重置批计数，允许再次自动触发
   for (const f of $file.files) buildRow(f);
   $file.value = "";
-  $tabUp.classList.add("on"); $tabHist.classList.remove("on");
-  $stage.hidden = false; $hist.hidden = true;
+  showTab('up');
   refreshBar();
 });
 $file.dispatchEvent(new Event("change"));
