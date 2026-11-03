@@ -576,6 +576,31 @@ function startServer(cfg){
       json(res, 200, ledgerEngine.getRecords({ type: u.searchParams.get("type") || undefined, month: u.searchParams.get("month") || undefined }));
       return;
     }
+    if (req.method === "PATCH" && req.url.split("?")[0].startsWith("/ledger/records/")) {
+      if (!authed) { return deny(401, "unauthorized"); }
+      if (!ledgerEngine) { return deny(503, "ledger engine not available"); }
+      const recId = decodeURIComponent(req.url.split("?")[0].split("/").pop());
+      let body = "";
+      req.on("data", c => { body += c; if (body.length > 65536) { deny(413, "too large"); body = ""; } });
+      req.on("end", () => {
+        if (!body) return;
+        let j;
+        try { j = JSON.parse(body); } catch { return deny(400, "bad json"); }
+        ledgerEngine.updateRecord(recId, j)
+          .then(r => json(res, 200, r))
+          .catch(e => json(res, 500, { error: String(e) }));
+      });
+      return;
+    }
+    if (req.method === "DELETE" && req.url.split("?")[0].startsWith("/ledger/records/")) {
+      if (!authed) { return deny(401, "unauthorized"); }
+      if (!ledgerEngine) { return deny(503, "ledger engine not available"); }
+      const recId = decodeURIComponent(req.url.split("?")[0].split("/").pop());
+      ledgerEngine.deleteRecord(recId)
+        .then(r => json(res, 200, r))
+        .catch(e => json(res, 500, { error: String(e) }));
+      return;
+    }
     if (req.method === "POST" && req.url.split("?")[0] === "/upload"){
       if (!authed){ return deny(401, "unauthorized"); }
       let body = "", tooBig = false;

@@ -33,6 +33,8 @@ if (typeof document !== 'undefined') {
   var _ledgerEl = document.getElementById('ledger');
   var _cssInjected = false;
   var _selType = 'expense'; // 默认选中"消费"
+  var _summaryData = null;  // 存储 /ledger/results 的返回，供分期详情查阅
+  var _editingId = null;    // 编辑模式时存记录 ID
 
   // 自包含工具函数（不依赖 app.js 的 const 作用域变量）
   function lUrl() { return document.getElementById('url').value.replace(/\/+$/, ''); }
@@ -65,6 +67,7 @@ if (typeof document !== 'undefined') {
       '.ls-v.l-expense{color:#e85555}',
       '.ls-v.l-installment{color:#e8b442}',
       '.l-section-title{font-size:14px;font-weight:600;margin:16px 0 8px;color:#cde}',
+      '#lRecent{max-height:360px;overflow-y:auto;-webkit-overflow-scrolling:touch}',
       '.l-card{background:#1a1a2a;border:1px solid #333;border-radius:8px;padding:10px 12px;margin:8px 0}',
       '.l-card-top{display:flex;align-items:center;gap:6px}',
       '.l-card-icon{font-size:14px}',
@@ -77,6 +80,12 @@ if (typeof document !== 'undefined') {
       '.l-card-meta{font-size:12px;color:#9aa;margin-top:4px}',
       '.l-card-bar{height:4px;background:#333;border-radius:2px;margin-top:6px;overflow:hidden}',
       '.l-card-bar-fill{height:100%;background:#6c9ce8}',
+      '.l-card-actions{display:flex;gap:6px;margin-top:8px}',
+      '.l-card-btn{padding:4px 12px;border:1px solid #444;border-radius:4px;background:#222236;color:#9aa;font-size:12px;cursor:pointer}',
+      '.l-card-btn:active{background:#333}',
+      '.l-card-btn.danger{color:#e85555;border-color:#633}',
+      '.l-inst-detail{font-size:11px;color:#8ad;margin-top:6px;padding:6px 8px;background:#111827;border-radius:4px;line-height:1.6}',
+      '.l-inst-detail span{color:#cde}',
       '.l-add-btn{width:100%;padding:12px;border:none;border-radius:8px;background:#3a5;color:#fff;font-size:15px;font-weight:600;margin:16px 0 8px}',
       '.l-add-btn:active{background:#2d8f49}',
       '.l-form{background:#1a1a2a;border:1px solid #444;border-radius:10px;padding:14px;margin:8px 0}',
@@ -101,13 +110,15 @@ if (typeof document !== 'undefined') {
   function initLedgerTab() {
     injectCss();
     _selType = 'expense';
+    _editingId = null;
+    _summaryData = null;
     _ledgerEl.innerHTML =
       '<div class="l-hero">'
       + '<div class="l-hero-label">本月可用余额</div>'
       + '<div class="l-hero-amount" id="lHero">—</div>'
       + '</div>'
       + '<div class="l-stats" id="lStats"></div>'
-      + '<div class="l-section-title">📋 最近记录</div>'
+      + '<div class="l-section-title">📋 全部记录</div>'
       + '<div id="lRecent"><div class="l-empty">加载中…</div></div>'
       + '<button class="l-add-btn" id="lAddBtn">✏️ 记一笔</button>'
       + '<div class="l-form" id="lForm" hidden></div>';
@@ -126,6 +137,7 @@ if (typeof document !== 'undefined') {
       form.hidden = false;
       btn.textContent = '收起表单';
     } else {
+      cancelEdit();
       form.hidden = true;
       btn.textContent = '✏️ 记一笔';
     }
@@ -149,7 +161,7 @@ if (typeof document !== 'undefined') {
       + '<input type="number" class="l-field" id="lPeriods" placeholder="期数（如12）">'
       + '<input type="text" class="l-field" id="lPaidMonths" placeholder="已还月份（逗号分隔，如2026-10,2026-11）">'
       + '</div>'
-      + '<button class="l-submit" id="lSubmit">提交记录</button>'
+      + '<button class="l-submit" id="lSubmit">' + (_editingId ? '保存修改' : '提交记录') + '</button>'
       + '<div class="l-msg" id="lMsg"></div>';
 
     // pill 切换
@@ -185,7 +197,72 @@ if (typeof document !== 'undefined') {
     }
   }
 
-  // ── 提交 ──
+  // ── 编辑模式：填充表单 ──
+  function editRecord(id) {
+    var rec = null;
+    // 从最近渲染的记录中找到
+    var cards = document.querySelectorAll('#lRecent .l-card');
+    // 直接从 /ledger/records 拿数据更可靠
+    fetch(lUrl() + '/ledger/records', { headers: lHdr() })
+      .then(function(r) { return r.json(); })
+      .then(function(records) {
+        rec = records.find(function(r) { return r.id === id; });
+        if (!rec) return;
+        _editingId = id;
+        _selType = rec.type;
+        // 展开表单
+        var form = document.getElementById('lForm');
+        var btn = document.getElementById('lAddBtn');
+        if (form.hidden) {
+          renderForm(form);
+          form.hidden = false;
+          btn.textContent = '收起表单';
+        } else {
+          renderForm(form);
+        }
+        // 填充数据
+        document.getElementById('lDate').value = rec.date || '';
+        if (rec.type === 'installment') {
+          document.getElementById('lTotal').value = rec.total || '';
+          document.getElementById('lPeriods').value = rec.periods || '';
+          document.getElementById('lPaidMonths').value = (rec.paidMonths || []).join(',');
+        } else {
+          document.getElementById('lAmount').value = rec.amount || '';
+        }
+        document.getElementById('lItem').value = rec.item || '';
+        document.getElementById('lCategory').value = rec.category || '';
+        document.getElementById('lNote').value = rec.note || '';
+        syncFields();
+      })
+      .catch(function(e) {
+        var msg = document.getElementById('lMsg');
+        if (msg) { msg.style.color = '#e85555'; msg.textContent = '✖ 获取记录失败：' + e.message; }
+      });
+  }
+
+  function cancelEdit() {
+    _editingId = null;
+    var submitBtn = document.getElementById('lSubmit');
+    if (submitBtn) submitBtn.textContent = '提交记录';
+  }
+
+  // ── 删除记录 ──
+  function deleteRecord(id) {
+    if (!confirm('确定删除这条记录？')) return;
+    fetch(lUrl() + '/ledger/records/' + encodeURIComponent(id), {
+      method: 'DELETE',
+      headers: lHdr()
+    }).then(function(r) { return r.json(); }).then(function(j) {
+      if (j.ok) {
+        loadResults();
+        loadRecent();
+      } else {
+        alert('删除失败');
+      }
+    }).catch(function(e) { alert('网络错误：' + e.message); });
+  }
+
+  // ── 提交（新建或修改） ──
   function submit() {
     var msg = document.getElementById('lMsg');
     var form = {
@@ -203,39 +280,67 @@ if (typeof document !== 'undefined') {
     }
     var record = buildRecord(form);
     msg.style.color = '#e8b442';
-    msg.textContent = '提交中…';
-    fetch(lUrl() + '/upload', {
-      method: 'POST',
-      headers: lHdr(),
-      body: JSON.stringify({ type: 'ledger', record: record })
-    }).then(function(r) { return r.json(); }).then(function(j) {
-      if (j.ok) {
-        var m = TYPE_META[j.record.type] || {};
-        var val = j.record.amount || j.record.total || 0;
-        msg.style.color = '#5ad676';
-        msg.textContent = '✓ 已保存 ' + m.icon + ' ' + m.label + ' ' + formatAmount(val);
-        // 清空输入
-        document.getElementById('lAmount').value = '';
-        document.getElementById('lItem').value = '';
-        document.getElementById('lNote').value = '';
-        // 刷新仪表盘
-        loadResults();
-        loadRecent();
-      } else {
+    msg.textContent = _editingId ? '保存中…' : '提交中…';
+
+    if (_editingId) {
+      // 修改模式：PATCH
+      fetch(lUrl() + '/ledger/records/' + encodeURIComponent(_editingId), {
+        method: 'PATCH',
+        headers: lHdr(),
+        body: JSON.stringify(record)
+      }).then(function(r) { return r.json(); }).then(function(j) {
+        if (j.ok) {
+          var m = TYPE_META[j.record.type] || {};
+          var val = j.record.amount || j.record.total || 0;
+          msg.style.color = '#5ad676';
+          msg.textContent = '✓ 已修改 ' + m.icon + ' ' + m.label + ' ' + formatAmount(val);
+          _editingId = null;
+          var submitBtn = document.getElementById('lSubmit');
+          if (submitBtn) submitBtn.textContent = '提交记录';
+          loadResults();
+          loadRecent();
+        } else {
+          msg.style.color = '#e85555';
+          msg.textContent = '✖ ' + (j.errors ? j.errors.join('；') : '修改失败');
+        }
+      }).catch(function(e) {
         msg.style.color = '#e85555';
-        msg.textContent = '✖ ' + (j.errors ? j.errors.join('；') : '提交失败');
-      }
-    }).catch(function(e) {
-      msg.style.color = '#e85555';
-      msg.textContent = '✖ 网络错误：' + e.message;
-    });
+        msg.textContent = '✖ 网络错误：' + e.message;
+      });
+    } else {
+      // 新建模式：POST
+      fetch(lUrl() + '/upload', {
+        method: 'POST',
+        headers: lHdr(),
+        body: JSON.stringify({ type: 'ledger', record: record })
+      }).then(function(r) { return r.json(); }).then(function(j) {
+        if (j.ok) {
+          var m = TYPE_META[j.record.type] || {};
+          var val = j.record.amount || j.record.total || 0;
+          msg.style.color = '#5ad676';
+          msg.textContent = '✓ 已保存 ' + m.icon + ' ' + m.label + ' ' + formatAmount(val);
+          // 清空输入
+          document.getElementById('lAmount').value = '';
+          document.getElementById('lItem').value = '';
+          document.getElementById('lNote').value = '';
+          loadResults();
+          loadRecent();
+        } else {
+          msg.style.color = '#e85555';
+          msg.textContent = '✖ ' + (j.errors ? j.errors.join('；') : '提交失败');
+        }
+      }).catch(function(e) {
+        msg.style.color = '#e85555';
+        msg.textContent = '✖ 网络错误：' + e.message;
+      });
+    }
   }
 
   // ── 加载汇总（仪表盘） ──
   function loadResults() {
     fetch(lUrl() + '/ledger/results', { headers: lHdr() })
       .then(function(r) { return r.json(); })
-      .then(function(j) { renderDashboard(j); })
+      .then(function(j) { _summaryData = j; renderDashboard(j); })
       .catch(function() {
         var hero = document.getElementById('lHero');
         if (hero) { hero.textContent = '—'; hero.className = 'l-hero-amount'; }
@@ -264,7 +369,7 @@ if (typeof document !== 'undefined') {
       + formatAmount(val) + '</span></div>';
   }
 
-  // ── 加载最近记录 ──
+  // ── 加载全部记录 ──
   function loadRecent() {
     var el = document.getElementById('lRecent');
     if (!el) return;
@@ -280,8 +385,16 @@ if (typeof document !== 'undefined') {
       return;
     }
     records.sort(function(a, b) { return (b.date || '').localeCompare(a.date || ''); });
-    var recent = records.slice(0, 5);
-    el.innerHTML = recent.map(function(r) { return cardHtml(r); }).join('');
+    el.innerHTML = records.map(function(r) { return cardHtml(r); }).join('');
+    // 绑定编辑/删除按钮
+    var editBtns = el.querySelectorAll('.l-card-btn.edit');
+    var delBtns = el.querySelectorAll('.l-card-btn.danger');
+    for (var i = 0; i < editBtns.length; i++) {
+      editBtns[i].addEventListener('click', function() { editRecord(this.getAttribute('data-id')); });
+    }
+    for (var j = 0; j < delBtns.length; j++) {
+      delBtns[j].addEventListener('click', function() { deleteRecord(this.getAttribute('data-id')); });
+    }
   }
 
   function cardHtml(r) {
@@ -289,6 +402,7 @@ if (typeof document !== 'undefined') {
     var amount = r.amount;
     var meta = '';
     var extra = '';
+    var detail = '';
 
     if (r.type === 'installment') {
       amount = r.total;
@@ -296,6 +410,27 @@ if (typeof document !== 'undefined') {
       var pct = r.periods > 0 ? Math.round(paid / r.periods * 100) : 0;
       meta = (r.item || '') + ' · ' + paid + '/' + r.periods + '期';
       extra = '<div class="l-card-bar"><div class="l-card-bar-fill" style="width:' + pct + '%"></div></div>';
+      // 从 _summaryData 中查找分期详情
+      if (_summaryData && _summaryData.installments) {
+        var inst = _summaryData.installments.find(function(x) { return x.id === r.id; });
+        if (inst && inst.future) {
+          var dueArr = inst.future.due || [];
+          var thisMonthDue = 0, nextMonthDue = 0;
+          var now = new Date();
+          var curM = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+          var nextDate = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+          var nextM = nextDate.getFullYear() + '-' + String(nextDate.getMonth() + 1).padStart(2, '0');
+          for (var k = 0; k < dueArr.length; k++) {
+            if (dueArr[k].month === curM) thisMonthDue = dueArr[k].amount;
+            if (dueArr[k].month === nextM) nextMonthDue = dueArr[k].amount;
+          }
+          detail = '<div class="l-inst-detail">'
+            + '本月待还：<span>' + formatAmount(thisMonthDue) + '</span> · '
+            + '下月待还：<span>' + formatAmount(nextMonthDue) + '</span> · '
+            + '剩余总量：<span>' + formatAmount(inst.future.totalFuture) + '</span>'
+            + '</div>';
+        }
+      }
     } else if (r.type === 'purchase') {
       meta = (r.item || '') + ' · ' + (r.category || '');
     } else {
@@ -310,6 +445,11 @@ if (typeof document !== 'undefined') {
       + '</div>'
       + '<div class="l-card-meta">' + meta + '</div>'
       + extra
+      + detail
+      + '<div class="l-card-actions">'
+      + '<button class="l-card-btn edit" data-id="' + r.id + '">修改</button>'
+      + '<button class="l-card-btn danger" data-id="' + r.id + '">删除</button>'
+      + '</div>'
       + '</div>';
   }
 
