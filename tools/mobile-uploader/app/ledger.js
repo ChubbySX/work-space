@@ -101,7 +101,10 @@ if (typeof document !== 'undefined') {
       '.l-submit{width:100%;padding:11px;border:none;border-radius:6px;background:#3a5;color:#fff;font-size:15px;font-weight:600}',
       '.l-submit:disabled{background:#455}',
       '.l-msg{font-size:12px;margin-top:8px;min-height:16px}',
-      '.l-empty{text-align:center;color:#9aa;padding:20px 0;font-size:13px}'
+      '.l-empty{text-align:center;color:#9aa;padding:20px 0;font-size:13px}',
+      '.l-inst-summary{display:flex;gap:6px;margin-bottom:16px}',
+      '.l-inst-summary .l-stat{flex:1}',
+      '.l-inst-label{font-size:12px;color:#8ad;margin:12px 0 4px}'
     ].join('\n');
     document.head.appendChild(s);
   }
@@ -118,6 +121,8 @@ if (typeof document !== 'undefined') {
       + '<div class="l-hero-amount" id="lHero">—</div>'
       + '</div>'
       + '<div class="l-stats" id="lStats"></div>'
+      + '<div class="l-inst-label">🔵 分期还款详情</div>'
+      + '<div class="l-inst-summary" id="lInstSummary"></div>'
       + '<div class="l-section-title">📋 全部记录</div>'
       + '<div id="lRecent"><div class="l-empty">加载中…</div></div>'
       + '<button class="l-add-btn" id="lAddBtn">✏️ 记一笔</button>'
@@ -288,7 +293,14 @@ if (typeof document !== 'undefined') {
         method: 'PATCH',
         headers: lHdr(),
         body: JSON.stringify(record)
-      }).then(function(r) { return r.json(); }).then(function(j) {
+      }).then(function(r) {
+        return r.text().then(function(txt) {
+          var j;
+          try { j = JSON.parse(txt); } catch { j = { ok: false, error: txt }; }
+          j._status = r.status;
+          return j;
+        });
+      }).then(function(j) {
         if (j.ok) {
           var m = TYPE_META[j.record.type] || {};
           var val = j.record.amount || j.record.total || 0;
@@ -301,7 +313,8 @@ if (typeof document !== 'undefined') {
           loadRecent();
         } else {
           msg.style.color = '#e85555';
-          msg.textContent = '✖ ' + (j.errors ? j.errors.join('；') : '修改失败');
+          var errMsg = j.errors ? j.errors.join('；') : j.error || ('修改失败(HTTP ' + (j._status || 0) + ')');
+          msg.textContent = '✖ ' + errMsg;
         }
       }).catch(function(e) {
         msg.style.color = '#e85555';
@@ -359,8 +372,33 @@ if (typeof document !== 'undefined') {
     if (stats) {
       stats.innerHTML =
         statCell('收入', c.income || 0, 'l-income')
-        + statCell('支出', c.expense || 0, 'l-expense')
-        + statCell('分期待还', c.installmentDue || 0, 'l-installment');
+        + statCell('支出', c.expense || 0, 'l-expense');
+    }
+    // 分期还款详情
+    var instSum = document.getElementById('lInstSummary');
+    if (instSum) {
+      var thisMonth = c.installmentDue || 0;
+      var nextMonth = 0;
+      var remaining = 0;
+      if (j.installments && j.installments.length) {
+        var now = new Date();
+        var nextDate = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+        var nextM = nextDate.getFullYear() + '-' + String(nextDate.getMonth() + 1).padStart(2, '0');
+        for (var i = 0; i < j.installments.length; i++) {
+          var inst = j.installments[i];
+          if (inst.future) {
+            remaining += inst.future.totalFuture || 0;
+            var dueArr = inst.future.due || [];
+            for (var k = 0; k < dueArr.length; k++) {
+              if (dueArr[k].month === nextM) nextMonth += dueArr[k].amount;
+            }
+          }
+        }
+      }
+      instSum.innerHTML =
+        statCell('本月待还', thisMonth, 'l-installment')
+        + statCell('下月待还', nextMonth, 'l-installment')
+        + statCell('剩余待还', remaining, 'l-installment');
     }
   }
 
