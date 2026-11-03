@@ -377,7 +377,7 @@ if (typeof document !== 'undefined') {
     // 分期还款详情
     var instSum = document.getElementById('lInstSummary');
     if (instSum) {
-      var thisMonth = c.installmentDue || 0;
+      var thisMonth = c.installmentUnpaid || 0;
       var nextMonth = 0;
       var remaining = 0;
       if (j.installments && j.installments.length) {
