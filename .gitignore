@@ -28,3 +28,7 @@ data.json
 # 敏感配置
 *.cos-key*
 发布到腾讯云.bat
+
+# 桥接本地配置（含 token，不上线）
+tools/mobile-uploader/_bridge_config.json
+.env

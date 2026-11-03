@@ -1,0 +1,27 @@
+{
+  "token": "your-token-here (或设置环境变量 BRIDGE_TOKEN)",
+  "bindPort": 8390,
+  "openMonitor": false,
+  "defaultSite": "personal",
+  "ledgerEnginePath": "path/to/记账/ledger-engine.js",
+  "sites": {
+    "personal": {
+      "name": "个人网站",
+      "siteRoot": "/path/to/personal-website",
+      "uploadRoot": "/path/to/待上传",
+      "albumsMode": "dirs",
+      "albumsDir": "content/daily",
+      "thumbsDir": "content/.thumbs",
+      "fixedTags": ["作品", "日常"]
+    },
+    "couple": {
+      "name": "情侣空间",
+      "siteRoot": "/path/to/couple-site",
+      "uploadRoot": "/path/to/待上传-情侣",
+      "albumsMode": "profile",
+      "albumsDir": "content/photos",
+      "thumbsDir": "content/.thumbs",
+      "fixedTags": ["新照片"]
+    }
+  }
+}
