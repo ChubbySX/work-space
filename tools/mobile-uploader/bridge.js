@@ -561,6 +561,21 @@ function startServer(cfg){
       return;
     }
 
+    // ── 记账路由 ──
+    if (req.method === "GET" && req.url.split("?")[0] === "/ledger/results") {
+      if (!authed) { return deny(401, "unauthorized"); }
+      if (!ledgerEngine) { return deny(503, "ledger engine not available"); }
+      const asOf = new URL(req.url, "http://localhost").searchParams.get("asOf") || undefined;
+      json(res, 200, ledgerEngine.getResults(asOf));
+      return;
+    }
+    if (req.method === "GET" && req.url.split("?")[0] === "/ledger/records") {
+      if (!authed) { return deny(401, "unauthorized"); }
+      if (!ledgerEngine) { return deny(503, "ledger engine not available"); }
+      const u = new URL(req.url, "http://localhost");
+      json(res, 200, ledgerEngine.getRecords({ type: u.searchParams.get("type") || undefined, month: u.searchParams.get("month") || undefined }));
+      return;
+    }
     if (req.method === "POST" && req.url.split("?")[0] === "/upload"){
       if (!authed){ return deny(401, "unauthorized"); }
       let body = "", tooBig = false;
@@ -577,6 +592,13 @@ function startServer(cfg){
         if (tooBig) return;
         let j;
         try { j = JSON.parse(body); } catch { return deny(400, "bad json"); }
+        if (j.type === 'ledger') {
+          if (!ledgerEngine) { return deny(503, "ledger engine not available"); }
+          ledgerEngine.processRecord(j.record || j)
+            .then(r => json(res, 200, r))
+            .catch(e => json(res, 500, { error: String(e) }));
+          return;
+        }
         if (!j || !j.name || typeof j.data !== "string"){ return deny(400, "missing name/data"); }
         if (j.data.length > MAX_BODY){ return deny(413, "too large"); }
         const sc = j.site && SITES[j.site] ? SITES[j.site] : SITES[defaultSiteKey];
