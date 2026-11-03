@@ -264,10 +264,16 @@ document.getElementById("procBtn").addEventListener("click", function(){
 </body></html>`;
 
 function startServer(cfg){
-  const token = cfg.token, bindPort = cfg.bindPort || 0;
+  const token = process.env.BRIDGE_TOKEN || cfg.token, bindPort = cfg.bindPort || 0;
   const maxRaw = cfg.maxRaw || MAX_RAW;
   const SITES = buildSites(cfg);
   const defaultSiteKey = cfg.defaultSite || Object.keys(SITES)[0];
+  // 条件加载记账引擎（缺失不影响照片上传功能）
+  let ledgerEngine = null;
+  if (cfg.ledgerEnginePath) {
+    try { ledgerEngine = require(cfg.ledgerEnginePath); }
+    catch (e) { console.error("[bridge] ledger-engine load failed:", e.message); }
+  }
 
   // ---- 一键处理状态：待上传/_process-report.json 懒读缓存 ----
   let procRunning = false, opReportTs = 0, opReport = null;
@@ -771,7 +777,7 @@ if (require.main === module) {
   let cfg;
   try { cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")); }
   catch (e) { console.error("无法读取配置 " + cfgPath + ": " + e.message); process.exit(1); }
-  if (!cfg.token) { console.error("配置缺 token"); process.exit(1); }
+  if (!cfg.token && !process.env.BRIDGE_TOKEN) { console.error("配置缺 token（请设置 _bridge_config.json 或环境变量 BRIDGE_TOKEN）"); process.exit(1); }
   const SITES = buildSites(cfg);
   // Ensure uploadRoot directories exist
   for (const sc of Object.values(SITES)) {
