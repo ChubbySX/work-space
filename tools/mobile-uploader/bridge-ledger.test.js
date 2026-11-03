@@ -9,16 +9,17 @@ const { startServer } = require('./bridge.js');
 function getPort(server) { return server.address().port; }
 
 const LEDGER_ENGINE_PATH = path.resolve(__dirname, '..', '..', '..', '记账', 'ledger-engine.js');
-const DATA_PATH = path.join(path.dirname(LEDGER_ENGINE_PATH), 'data', 'ledger.json');
 
-function withDataBackup(fn) {
+// 每个写数据的测试用临时文件，绝不碰真实 ledger.json
+function withTempData(fn) {
   return async () => {
-    let backed = false;
-    if (fs.existsSync(DATA_PATH)) { fs.renameSync(DATA_PATH, DATA_PATH + '.test-backup'); backed = true; }
+    const tmpDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'bridge-ledger-'));
+    const tmpData = path.join(tmpDir, 'ledger.json');
+    process.env.LEDGER_DATA_PATH = tmpData;
     try { await fn(); }
     finally {
-      if (fs.existsSync(DATA_PATH)) { try { fs.unlinkSync(DATA_PATH); } catch {} }
-      if (backed) { fs.renameSync(DATA_PATH + '.test-backup', DATA_PATH); }
+      delete process.env.LEDGER_DATA_PATH;
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
     }
   };
 }
@@ -71,7 +72,7 @@ test('bridge starts with invalid ledgerEnginePath (does not crash)', async () =>
 
 // ── Task 3: 记账路由 ──
 
-test('POST /upload type=ledger creates a record', withDataBackup(async () => {
+test('POST /upload type=ledger creates a record', withTempData(async () => {
   const srv = startServer({ token: 'test-token', bindPort: 0, ledgerEnginePath: LEDGER_ENGINE_PATH });
   const port = getPort(srv);
   try {
@@ -88,7 +89,7 @@ test('POST /upload type=ledger creates a record', withDataBackup(async () => {
   } finally { srv.close(); }
 }));
 
-test('GET /ledger/results returns summarize', withDataBackup(async () => {
+test('GET /ledger/results returns summarize', withTempData(async () => {
   const srv = startServer({ token: 'test-token', bindPort: 0, ledgerEnginePath: LEDGER_ENGINE_PATH });
   const port = getPort(srv);
   try {
@@ -107,7 +108,7 @@ test('GET /ledger/results returns summarize', withDataBackup(async () => {
   } finally { srv.close(); }
 }));
 
-test('GET /ledger/records filters by type', withDataBackup(async () => {
+test('GET /ledger/records filters by type', withTempData(async () => {
   const srv = startServer({ token: 'test-token', bindPort: 0, ledgerEnginePath: LEDGER_ENGINE_PATH });
   const port = getPort(srv);
   try {
