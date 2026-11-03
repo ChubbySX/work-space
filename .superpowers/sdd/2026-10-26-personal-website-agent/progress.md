@@ -39,3 +39,47 @@
 [PUBLISH SUCCESS 2026-10-26 22:21] 16-item batch published. analyze+build GREEN. commit b7c5a40 '更新内容 2026-10-26_2220' (54 files) pushed (attempt 1, exit 0; 443 recovered mid-diagnosis). bump_publish -> 1.10.0.102. version commit b7480ec pushed. origin synced (0 ahead). 5 docs commits rode along (were stacked). Site https://chubbysx.github.io/work-space/ deploying.
 NETWORK FINDING (informs paused push-skill task): push failure = intermittent SNI-based 443 block (github.com:443 False / 20.205.243.166:443 True / github.com:22 True). Retry-when-443-up works. SSH path: id_ed25519 key exists but ssh -T hung incl. BatchMode - key may have passphrase or agent issue; deferred.
 [github-push SKILL 2026-10-26 22:45] Bounded task COMPLETE. New skill github-push (probe github.com:443 + retry push w/ LOW_SPEED_LIMIT/TIME, no rollback) at docs/superpowers/skills/github-push.skill.md + live C:\Users\23003\.dsh\skills\github-push\SKILL.md. personal-website stage 3 edited (2 push steps -> call github-push; failure table trigger -> github-push返回失败). Both files synced (grep GREEN: old push line 0, 调用github-push x2, Test-NetConnection+LOW_SPEED in github-push). Dry-run GREEN: 443 probe True + git push --dry-run exit0. Root cause basis: intermittent SNI 443 block (diagnosed m00523-m00530). Auto-probe route chosen by user (m00555). No script/bat changes. Keep-local (docs, per user pref m00312).
+
+## 2026-10-27 20:38-21:00 发布（9图+视频重压+改版）
+- 用户 m01364 '发布'。发现用户手动 bat 提交 88de75c（无 changelog）→ reset --mixed HEAD~1 重按正规流程。
+- 内容 commit c7d28e6 '更新内容 2026-10-27_2038'（50 文件 +762-228）：9 新照归位（青岛在青理3/美食2/工作日记潍柴挖挖机/手工艺人新相册2+简介）+ 5 视频重压变小 + 改版（main.js +198-76 hero 云朵 .c1-.c3/.hero-cloud/.paused + index.html +79-60 + style.css +65-8）+ build.js +15（bumpDataCacheVersion ?v）+ compress_videos.py/preview_server.py 新增 + 2 bat 修改。changelog 20:36 条目（日常19文件/视频5/项目3/代码类）。version 1.11.32.138。
+- 内容 push：github-push GUI 成功（7 轮 6:34，443 间歇封锁）。bump → 1.12.0.137（b+1/c=0/d-1，同步 data.json+js/data.js）→ commit da9d884 '发布版本号更新'。
+- 版本 push：第一次用户手动停止（443 不通，第3轮）；重试 4 轮 3:48 成功。origin/main = da9d884，本地 0 ahead。
+- 连带推上 origin：mobile-uploader 8 commits + spec/plan + a0c12a8(GUI 5修复) + cca323f(旧版本号)。
+- 收尾：content/version.json.bak + changelog.json.bak 已删（bat 恢复块会误触发）；已压缩 scratch 14 清。LESSON：bat 检测 version.json.bak → 先删 .bak 再跑 bat。
+
+## 2026-10-27 · 单批发布改造 (c7f27bd, keep-local)
+- 背景: 用户 (m01762) '一起推送，我还需要手动上线功能' — 昨晚版本号分批推送被中途停止过 (内容已上线、版本号滞后), 用户要求内容+历史+版本号一个 commit 一次 push, 保留手动上线入口。
+- 改动: skill docs+live 阶段3 → 步骤 1-8 单批 (5.bump_publish.py commit 前定版 → 7.STOP 确认含版本号当前值 → 8.一个 commit + github-push 唯一一次推送); 失败处理表合并为唯一推送失败 → 双 .bak 恢复 + reset HEAD~1 + build 重建; 约束注明 bat = 手动上线入口同一套流程。发布上线.bat 重写单批 GBK 936 (恢复块处理双 .bak, [1/6]..[6/6], 失败回滚 restore 双 .bak + sync_version.js)。
+- 验证: grep 新关键字 (一个 commit/一次 push/手动上线入口/bump_publish.py 已执行) 全在, 旧流程字眼 (发布版本号更新 等) 消失; bat 读回 95 行 2981 bytes, 标记齐全。
+- commit c7f27bd (docs + bat, +36 -53), ahead=1 不推, 随下次发布一起上线。
+
+## 2026-10-27 23:3x 处理待上传 17 张 + app 相册选项增强
+- 17 张 (inbox 26 项全 processed) 归位: 手工艺人 4 (拆波调齿/记录第一次拆波/机械绘图的下午/超绝减速器课设), 美食就是好吃的意思！ 2 (超级厚实的面包/漂亮饭), 工作日记 1 (这是我的工位，和我劳碌犯困的师哥), 我的小玩具们 3 (无敌！这键盘无敌！/IQUNIX，买收纳盒送键盘/一套爱心键帽), 青岛在青理 1 (体测完，我宝分发零食给大家回血), 新建 回母校看看 6 + content/daily/回母校看看.txt 简介 '回了趟高中母校，和老同学吃食堂、逛新校区'。每张旁 .txt 说明=相册名 (UTF-8 no BOM)。
+- app.js: 相册下拉 = /albums 实时全部日常相册 + 作品 + '＋ 新建相册…'; 空选择/空新相册名有提示。test-bridge.js: /albums 与真实 content/daily 目录镜像校验, 共 30 asserts。skill docs+live: tag 缺失/为空 → 按名字分类归位 (同 step2 启发式), 告知归到哪。
+- 构建: make_posters/make_thumbs GREEN; build.js 日常 9 / 作品 9 / 项目 3 / 清单 3 / 地图 7; ?v 43→44; version 1.12.0.137 → 1.12.1.138。
+- commit ddbee91 'feat(mobile-uploader): app 相册选项纳入全部日常相册+新建相册；/albums 镜像校验；inbox tag 缺失按名分类归位' (docs skill body + app/app.js + test-bridge.js, +22 -9, keep-local)。
+- 遗留: 17 张内容未提交 (留下次发布); css/style.css + js/main.js + content/profile.json 有用户在途编辑, 未动; 桥接进程 30656 仍是旧 bridge (无 /albums), 需重启 启动桥接.bat 才能让 app 出现相册列表。
+
+## 2026-10-30 T1-T8 手机「推新至线上」自动链 (m05857)
+- T1 github-push-gui.ps1 -NoGui 双模式; T2 ai-caption --tags-only (正文=文件名+AI补标签, 不碰手写配文); T3 bridge /auto-process+/publish-status+monitor+lastAutoRun; T4 tools/auto-publish.js 无人值守链; T5 app 开关+st._up 计数修复+自动触发+状态条; T6 技能 docs+live 同步; T7 test-bridge 104 checks; T8 真实 E2E。
+- E2E: 勾选 publish=1 → 自动处理42s → 自动发布59.2s → 1.17.0.167 上线; 删除测试图再发 1.18.0.167; 线上同步 behind=0 ahead=0; 测试残留已清 (inbox 30→29)。
+- 提交: 167d070 (keep-local, 随E2E推上origin) + d5975fc/86cb6cd (自动发布) + 01820d7 (docs+test, keep-local 未推)。
+- 注意: 用户 WIP (css/style.css, index.html, js/main.js) 已随 E2E 自动发布 (git add -A 全量暂存) 一起上线。
+- 桥接 PID 71944 看门狗托管; token 98663d8e706048c889ef6fa6891dd512; Tailscale http://100.87.169.111:8390/?t=...
+
+## 2026-11-02/03 桥接面板卡死修复 (m06305)
+- 症状: 桥接面板窗口无法关闭 (无系统关闭钮, Alt+F4 被 FormClosing swallow, 只能托盘退出); 桥接死掉后面板无响应 (Timer 1.5s tick 同步 Invoke-RestMethod -TimeoutSec 2 阻塞 UI 线程)。
+- 根因证据 (crash log 新机制): 历史桥接死亡 = 控制台窗口被关 (^C, 无 exit code 行), 整棵 console 进程树被杀, 旧看门狗一起死。
+- 修复 (commit 1d83543, keep-local 未推): bridge-dashboard.ps1 — ① 真「退出」红色按钮 (Application::Exit, 不依赖托盘); ② Test-Bridge 替换为 Start-MonitorFetch (BeginGetResponse 异步回调, 5s 挂死 Abort 兜底, UI 线程零阻塞) + Render-Monitor (纯本地渲染, 桥接未运行显示红字); ③ Timer tick 包 try/catch 防面板自杀; ④ 启动桥接.bat — node stderr 2>> %LOCALAPPDATA%\MobileBridge\bridge-crash.log, 每次 start/exit code 落盘, 看门狗自动重启保留。
+- 验收实测: ① 点击退出 0s 进程结束 ✓; ② 杀桥接 CPU Δ=0.016s 面板不卡 ✓; ③ crash log 记录 exit code -1 + 看门狗 3s 自动拉起 8390 ✓; ④ 面板状态行自动恢复绿色「桥接运行中」✓; ⑤ 托盘/收进托盘/启动桥接/监控页按钮保留 ✓。
+- 生产实例 (唯一): 面板 14420 + 看门狗 bat 4160 + node 16264 (8390)。复制品已全清。
+- 教训: PS5.1 + WinForms 轮询必须异步 (HttpWebRequest.BeginGetResponse + script 状态变量), 禁止 UI 线程同步网络; .ps1 每次 edit 后必须补 UTF-8 BOM (edit 工具丢 BOM, PS5.1 按 GBK 读中文会乱码)。
+
+## 2026-11-03 面板「检查中」真根因二次修复 (m06529)
+- 症状: 用户回报「控制面板一直处于检查中，发布内容是等待推送，手动启动桥接也没有显示成功」; 桥接实际活着 (node 7688, 8390 监听, /monitor-data 响应正常)。
+- 根因: 1d83543 的 Start-MonitorFetch 用 BeginGetResponse + scriptblock 回调 —— PS 5.1 下 scriptblock 作为异步回调在 Application::Run 消息循环中**永不触发** (runspace 被 UI 循环占满, 回调排队永不到期)。隔离实测 (_async_probe.ps1): 8 ticks 0 次回调 → mdOk 永远 false → 状态永远停在初始「检查中」。
+- 修复: bridge-dashboard.ps1 重写 Start-MonitorFetch → BeginGetResponse($null, req2) 存 IAsyncResult 到 $script:req, 每 tick 轮询 $script:req.IsCompleted, 完成则 EndGetResponse+解析, >8s 挂死 Abort 重发; UI 线程零网络等待。Render-Monitor 补「fetched 且从未 up 也显示未运行」分支。
+- 验证: UIA (AutomationElement) 读面板控件文本 = 状态行「● 桥接运行中 (8390)」, 事件日志 18:06:29 桥接已启动开始监听上传 (wasUp 翻转触发); dashboard-crash.log 无新增; 旧面板 4540 已杀, 新面板 8440 (18:06:26 启动) 运行正常。
+- 教训: PS 5.1 WinForms 异步 = BeginGetResponse($null, req) + 轮询 IsCompleted, **不可用 scriptblock 回调** (消息循环中不触发); 验证面板 UI 用 UIA 读控件文本, 不用 CopyFromScreen (DPI/会话原因截不到)。
+- 诊断临时脚本: _diag_*.ps1/_panel_*.ps1 在 work station 根, 已清理。

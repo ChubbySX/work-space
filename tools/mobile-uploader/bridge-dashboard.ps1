@@ -1,7 +1,7 @@
 ﻿# ============================================================
 # bridge-dashboard.ps1 — 桥接服务显示面板（合并 push 状态）
 # 常驻托盘；轮询 127.0.0.1:8390/monitor-data（免鉴权）+
-# %LOCALAPPDATA%\MobileBridge\_push-state.json（github-push 写入）
+# %LOCALAPPDATA%\\MobileBridge\\_push-state.json（github-push 写入）
 # 显示：桥接状态 / 最近上传 / 事件日志 / 发布状态
 # PS 5.1 兼容 · 深色 #222236 · 右上角置顶 · 关闭=收进托盘
 # ============================================================
@@ -37,7 +37,7 @@ $blue    = [System.Drawing.ColorTranslator]::FromHtml("#4BA3E5")
 $gray    = [System.Drawing.ColorTranslator]::FromHtml("#7A7F8F")
 
 $baseUrl = "http://127.0.0.1:8390"
-$pushFile = Join-Path $env:LOCALAPPDATA "MobileBridge\_push-state.json"
+$pushFile = Join-Path $env:LOCALAPPDATA "MobileBridge\\_push-state.json"
 $batPath  = Join-Path $PSScriptRoot "启动桥接.bat"
 
 # ---------- 脚本级状态 ----------
@@ -49,8 +49,9 @@ $script:exiting  = $false
 # 异步轮询工作区（桥接挂了也不会阻塞 UI 线程）
 $script:md          = $null   # 最近一次 /monitor-data 结果
 $script:mdOk        = $false  # 最近一次是否成功
-$script:reqInFlight = $false  # 有请求在路上就不重发（防堆积）
-$script:reqStart    = $null   # 请求发起时间（>5s 判定挂死，放弃重来）
+$script:req         = $null   # 进行中的 IAsyncResult（每 tick 轮询 IsCompleted，不依赖回调）
+$script:reqStart    = $null   # 请求发起时间（>8s 判定挂死，放弃重发）
+$script:fetched     = $false  # 是否至少完成过一次拉取（区分「初次检查中」与「确认未运行」）
 
 # ---------- 日志 ----------
 $script:log = $null
@@ -255,30 +256,22 @@ $btnStart.Add_Click({
 })
 $btnMon.Add_Click({ try { Start-Process ($baseUrl + "/monitor") } catch { Add-Log "无法打开监控页" $red } })
 
-# ---------- 异步轮询（桥接挂了也不阻塞 UI 线程）----------
-# BeginGetResponse 回调完成网络请求，UI 线程只做本地渲染，绝不等待网络。
+# ---------- 异步轮询（桥接挂了也不会阻塞 UI 线程）----------
+# 关键修复：PS 5.1 的 scriptblock 作为 BeginGetResponse 回调，在 Application::Run
+# 消息循环里**永远不会被触发**（runspace 被 UI 循环占满，回调排队等不到执行）。
+# 隔离实测证实：8 tick 内 0 次回调 → 状态永远停在「检查中」。
+# 改为：BeginGetResponse 传 $null 回调 + 每 tick 轮询 $req.IsCompleted ——
+# 请求在线程池完成，UI 线程只做本地检查，绝不等待网络。
 function Start-MonitorFetch {
-  # 有请求在路上就不重发；挂死 >5s 强制放弃（防永久卡死）
-  if ($script:reqInFlight) {
-    if ($script:reqStart -and (((Get-Date) - $script:reqStart).TotalMilliseconds -gt 5000)) {
-      try { $script:req.Abort() } catch {}
-      $script:reqInFlight = $false
-    } else {
-      return
-    }
-  }
-  $script:reqInFlight = $true
-  $script:reqStart = Get-Date
-  try {
-    $req = [System.Net.HttpWebRequest]::Create($baseUrl + "/monitor-data")
-    $req.Method = "GET"
-    $req.Timeout = 3000
-    $script:req = $req
-    [void]$req.BeginGetResponse({
-      param($ar)
-      $myReq = $ar.AsyncState
+  if ($script:req -ne $null) {
+    if ($script:req.IsCompleted) {
+      # 收果：完成 → 解析；失败 → 标记未成功
+      $ar = $script:req
+      $script:req = $null
+      $script:reqStart = $null
+      $script:fetched = $true
       try {
-        $resp = $myReq.EndGetResponse($ar)
+        $resp = $ar.AsyncState.EndGetResponse($ar)
         $sr = New-Object System.IO.StreamReader($resp.GetResponseStream())
         $body = $sr.ReadToEnd()
         $sr.Close(); $resp.Close()
@@ -287,14 +280,30 @@ function Start-MonitorFetch {
       } catch {
         $script:md = $null
         $script:mdOk = $false
-      } finally {
-        $script:reqInFlight = $false
-        $script:reqStart = $null
       }
-    }, $req)
+      return
+    }
+    # 未完成：挂死 >8s 放弃，下一 tick 重发
+    if ($script:reqStart -and (((Get-Date) - $script:reqStart).TotalMilliseconds -gt 8000)) {
+      try { $script:req.AsyncState.Abort() } catch {}
+      $script:req = $null
+      $script:reqStart = $null
+      $script:fetched = $true
+      $script:mdOk = $false
+    }
+    return
+  }
+  # 启动新一轮请求
+  $script:reqStart = Get-Date
+  try {
+    $req2 = [System.Net.HttpWebRequest]::Create($baseUrl + "/monitor-data")
+    $req2.Method = "GET"
+    $req2.Timeout = 5000
+    $script:req = $req2.BeginGetResponse($null, $req2)
   } catch {
-    $script:reqInFlight = $false
+    $script:req = $null
     $script:reqStart = $null
+    $script:fetched = $true
     $script:mdOk = $false
   }
 }
@@ -307,9 +316,17 @@ function Render-Monitor {
       $lblStatus.ForeColor = $red
       $lblStatus.Text = "● 桥接未运行"
       Add-Log "桥接未运行（可点「启动桥接」，或等看门狗自愈）" $gray
+    } elseif ($script:fetched) {
+      # 已确认至少拉取过（不是初次「检查中」）：即使从未 up 过也据实显示未运行
+      $lblStatus.ForeColor = $red
+      $lblStatus.Text = "● 桥接未运行"
     }
     $list.Items.Clear()
-    $list.Items.Add("（桥接未运行）") | Out-Null
+    if ($script:fetched) {
+      $list.Items.Add("（桥接未运行）") | Out-Null
+    } else {
+      $list.Items.Add("（正在检查…）") | Out-Null
+    }
     return
   }
   $md = $script:md
