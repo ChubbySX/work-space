@@ -45,6 +45,12 @@ $script:wasUp    = $false
 $script:seen     = @{}   # recent item id -> name
 $script:seenReq  = @{}   # request id -> 1
 $script:lastPush = ""    # push-state ts
+$script:exiting  = $false
+# 异步轮询工作区（桥接挂了也不会阻塞 UI 线程）
+$script:md          = $null   # 最近一次 /monitor-data 结果
+$script:mdOk        = $false  # 最近一次是否成功
+$script:reqInFlight = $false  # 有请求在路上就不重发（防堆积）
+$script:reqStart    = $null   # 请求发起时间（>5s 判定挂死，放弃重来）
 
 # ---------- 日志 ----------
 $script:log = $null
@@ -103,6 +109,19 @@ $locBtn = $W - 108
 $btnClose.Location = New-Object System.Drawing.Point($locBtn, 8)
 $btnClose.Size = New-Object System.Drawing.Size(94, 28)
 $f.Controls.Add($btnClose)
+
+# 真「退出」按钮（不依赖托盘）：点它进程真正结束
+$btnQuit = New-Object System.Windows.Forms.Button
+$btnQuit.Text = "退出"
+$btnQuit.Font = $fontS
+$btnQuit.FlatStyle = 'Flat'
+$btnQuit.FlatAppearance.BorderSize = 0
+$btnQuit.BackColor = $red
+$btnQuit.ForeColor = $text
+$locQuit = $W - 174
+$btnQuit.Location = New-Object System.Drawing.Point($locQuit, 8)
+$btnQuit.Size = New-Object System.Drawing.Size(58, 28)
+$f.Controls.Add($btnQuit)
 
 # 桥接状态行
 $lblStatus = New-Object System.Windows.Forms.Label
@@ -236,55 +255,53 @@ $btnStart.Add_Click({
 })
 $btnMon.Add_Click({ try { Start-Process ($baseUrl + "/monitor") } catch { Add-Log "无法打开监控页" $red } })
 
-# ---------- 轮询 ----------
-function Test-Bridge {
+# ---------- 异步轮询（桥接挂了也不阻塞 UI 线程）----------
+# BeginGetResponse 回调完成网络请求，UI 线程只做本地渲染，绝不等待网络。
+function Start-MonitorFetch {
+  # 有请求在路上就不重发；挂死 >5s 强制放弃（防永久卡死）
+  if ($script:reqInFlight) {
+    if ($script:reqStart -and (((Get-Date) - $script:reqStart).TotalMilliseconds -gt 5000)) {
+      try { $script:req.Abort() } catch {}
+      $script:reqInFlight = $false
+    } else {
+      return
+    }
+  }
+  $script:reqInFlight = $true
+  $script:reqStart = Get-Date
   try {
-    $md = Invoke-RestMethod -Uri ($baseUrl + "/monitor-data") -TimeoutSec 2
-    if (-not $script:wasUp) {
-      $script:wasUp = $true
-      $lblStatus.ForeColor = $green
-      $lblStatus.Text = "● 桥接运行中 (8390)"
-      Add-Log "桥接已启动，开始监听上传" $gray
-    }
-    # 上传进度
-    $rows = @()
-    foreach ($it in @($md.inflight)) {
-      $pct = 0
-      if ($it.total -and $it.total -gt 0) { $pct = [math]::Min(100, [math]::Round(100 * $it.received / $it.total)) }
-      $rows += ("◐ " + $it.name + " — " + $pct + "%")
-    }
-    foreach ($it in @($md.recent)) {
-      $kb = ""
-      if ($it.size -and $it.size -gt 0) { $kb = " · " + [math]::Round($it.size / 1KB) + " KB" }
-      $tag = ""
-      if ($it.tag) { $tag = "（" + $it.tag + "）" }
-      $rows += ("✓ " + $it.name + $tag + $kb)
-      if (-not $script:seen.ContainsKey($it.id)) {
-        $script:seen[$it.id] = $it.name
-        Add-Log ("✓ " + $it.name + " 上传完成" + $tag) $green
+    $req = [System.Net.HttpWebRequest]::Create($baseUrl + "/monitor-data")
+    $req.Method = "GET"
+    $req.Timeout = 3000
+    $script:req = $req
+    [void]$req.BeginGetResponse({
+      param($ar)
+      $myReq = $ar.AsyncState
+      try {
+        $resp = $myReq.EndGetResponse($ar)
+        $sr = New-Object System.IO.StreamReader($resp.GetResponseStream())
+        $body = $sr.ReadToEnd()
+        $sr.Close(); $resp.Close()
+        $script:md = $body | ConvertFrom-Json
+        $script:mdOk = $true
+      } catch {
+        $script:md = $null
+        $script:mdOk = $false
+      } finally {
+        $script:reqInFlight = $false
+        $script:reqStart = $null
       }
-    }
-    if ($rows.Count -eq 0) { $rows += "（暂无上传）" }
-    $list.Items.Clear()
-    foreach ($r in ($rows | Select-Object -Last 6)) { $list.Items.Add($r) | Out-Null }
-    # 删除检测（recent 里消失的 id）
-    $cur = @{}
-    foreach ($it in @($md.recent)) { $cur[$it.id] = $true }
-    $gone = @($script:seen.Keys | Where-Object { -not $cur.ContainsKey($_) })
-    foreach ($gid in $gone) {
-      $nm = $script:seen[$gid]
-      $script:seen.Remove($gid) | Out-Null
-      Add-Log ("🗑 已删除 " + $nm) $gray
-    }
-    # 手机指令
-    foreach ($rq in @($md.requests)) {
-      if (-not $script:seenReq.ContainsKey($rq.id)) {
-        $script:seenReq[$rq.id] = 1
-        $kind = if ($rq.intent -eq "publish") { "🚀 发布请求" } else { "📌 指令" }
-        Add-Log ($kind + ": " + $rq.text) $amber
-      }
-    }
+    }, $req)
   } catch {
+    $script:reqInFlight = $false
+    $script:reqStart = $null
+    $script:mdOk = $false
+  }
+}
+
+# ---------- 渲染（仅 UI 线程 / Timer tick 调用，纯本地）----------
+function Render-Monitor {
+  if (-not $script:mdOk) {
     if ($script:wasUp) {
       $script:wasUp = $false
       $lblStatus.ForeColor = $red
@@ -293,6 +310,52 @@ function Test-Bridge {
     }
     $list.Items.Clear()
     $list.Items.Add("（桥接未运行）") | Out-Null
+    return
+  }
+  $md = $script:md
+  if (-not $script:wasUp) {
+    $script:wasUp = $true
+    $lblStatus.ForeColor = $green
+    $lblStatus.Text = "● 桥接运行中 (8390)"
+    Add-Log "桥接已启动，开始监听上传" $gray
+  }
+  # 上传进度
+  $rows = @()
+  foreach ($it in @($md.inflight)) {
+    $pct = 0
+    if ($it.total -and $it.total -gt 0) { $pct = [math]::Min(100, [math]::Round(100 * $it.received / $it.total)) }
+    $rows += ("◐ " + $it.name + " — " + $pct + "%")
+  }
+  foreach ($it in @($md.recent)) {
+    $kb = ""
+    if ($it.size -and $it.size -gt 0) { $kb = " · " + [math]::Round($it.size / 1KB) + " KB" }
+    $tag = ""
+    if ($it.tag) { $tag = "（" + $it.tag + "）" }
+    $rows += ("✓ " + $it.name + $tag + $kb)
+    if (-not $script:seen.ContainsKey($it.id)) {
+      $script:seen[$it.id] = $it.name
+      Add-Log ("✓ " + $it.name + " 上传完成" + $tag) $green
+    }
+  }
+  if ($rows.Count -eq 0) { $rows += "（暂无上传）" }
+  $list.Items.Clear()
+  foreach ($r in ($rows | Select-Object -Last 6)) { $list.Items.Add($r) | Out-Null }
+  # 删除检测（recent 里消失的 id）
+  $cur = @{}
+  foreach ($it in @($md.recent)) { $cur[$it.id] = $true }
+  $gone = @($script:seen.Keys | Where-Object { -not $cur.ContainsKey($_) })
+  foreach ($gid in $gone) {
+    $nm = $script:seen[$gid]
+    $script:seen.Remove($gid) | Out-Null
+    Add-Log ("🗑 已删除 " + $nm) $gray
+  }
+  # 手机指令
+  foreach ($rq in @($md.requests)) {
+    if (-not $script:seenReq.ContainsKey($rq.id)) {
+      $script:seenReq[$rq.id] = 1
+      $kind = if ($rq.intent -eq "publish") { "🚀 发布请求" } else { "📌 指令" }
+      Add-Log ($kind + ": " + $rq.text) $amber
+    }
   }
 }
 
@@ -320,8 +383,14 @@ function Read-Push {
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 1500
 $timer.Add_Tick({
-  Test-Bridge
-  Read-Push
+  # 任何渲染/读取异常都不得终止消息循环（否则面板进程自杀）——兜底吞掉，下一 tick 继续
+  try {
+    Render-Monitor
+    Read-Push
+  } catch {
+    Add-Log ("内部错误（已忽略，继续轮询）: " + $_.Exception.Message) $red
+  }
+  Start-MonitorFetch
 })
 
 # ---------- 启动 ----------
@@ -340,11 +409,19 @@ $mExit.Add_Click({
   $ni.Visible = $false
   [System.Windows.Forms.Application]::Exit()
 })
+# 真「退出」按钮（不依赖托盘也能退）：与托盘「退出」同一逻辑
+$btnQuit.Add_Click({
+  $script:exiting = $true
+  $timer.Stop()
+  $ni.Visible = $false
+  [System.Windows.Forms.Application]::Exit()
+})
 
-Add-Log "面板已启动（轮询 $baseUrl/monitor-data）" $gray
+Add-Log "面板已启动（异步轮询 $baseUrl/monitor-data，无需电脑在桥接旁操作）" $gray
 $timer.Start()
-Test-Bridge
+Render-Monitor
 Read-Push
+Start-MonitorFetch
 # 启动即显示（右上角置顶小窗）；点 ✕ 收进托盘，双击托盘图标再展开
 $f.Show()
 

@@ -4,6 +4,10 @@ cd /d "%~dp0"
 set "NODE=C:\Users\23003\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe"
 if not exist "%NODE%" set "NODE=node"
 
+rem crash log: append node stderr every run so a dead bridge leaves a trace
+set "CRASHLOG=%LOCALAPPDATA%\MobileBridge\bridge-crash.log"
+if not exist "%LOCALAPPDATA%\MobileBridge" mkdir "%LOCALAPPDATA%\MobileBridge" >nul 2>&1
+
 netstat -ano | findstr ":8390" | findstr "LISTENING" >nul
 if %errorlevel% equ 0 goto already
 
@@ -13,7 +17,9 @@ echo Close this window to stop the bridge.
 echo.
 
 :loop
-"%NODE%" bridge.js
+echo ===== bridge start %date% %time% ===== >>"%CRASHLOG%"
+"%NODE%" bridge.js 2>>"%CRASHLOG%"
+echo ===== bridge exit code %errorlevel% ===== >>"%CRASHLOG%"
 netstat -ano | findstr ":8390" | findstr "LISTENING" >nul
 if %errorlevel% equ 1 goto restart
 echo [info] Another bridge holds port 8390. This window is finished.
