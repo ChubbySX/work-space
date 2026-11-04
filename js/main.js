@@ -1204,6 +1204,9 @@
     grid.innerHTML = projects
       .map(function (p, i) {
         var progress = Math.max(0, Math.min(100, p.progress || 0));
+        var stamp = (p.status === "completed")
+          ? '<span class="project-stamp">✓ 已完成</span>'
+          : '';
         var body =
             '<div class="project-body">' +
               '<h3 class="project-name">' + esc(p.name) + (p.status === "paused" ? ' <span class="project-badge paused">⏸ 已暂停</span>' : '') + '</h3>' +
@@ -1211,7 +1214,7 @@
               (p.goal ? '<div class="project-field"><span class="project-label">目标</span><span class="project-value">' + esc(p.goal) + '</span></div>' : '') +
               '<div class="project-field project-progress-field">' +
                 '<div class="project-progress-head">' +
-                  '<span class="project-label">进度' + (p.status === "paused" ? '（已暂停）' : '') + '</span>' +
+                  '<span class="project-label">进度' + (p.status === "paused" ? '（已暂停）' : (p.status === "completed" ? '（已完成）' : '')) + '</span>' +
                   '<span class="project-progress-val">' + progress + '%</span>' +
                 '</div>' +
                 '<span class="project-progress' + (p.status === "paused" ? " paused" : "") + '"><i></i></span>' +
@@ -1219,9 +1222,10 @@
               (p.expected ? '<div class="project-field"><span class="project-label">期望结果</span><span class="project-value">' + esc(p.expected) + '</span></div>' : '') +
               (p.learned ? '<div class="project-field"><span class="project-label">我收获了什么</span><span class="project-value">' + esc(p.learned) + '</span></div>' : '') +
               (p.url ? '<a class="project-link" href="' + esc(p.url) + '" target="_blank" rel="noopener">🌐 访问网站</a>' : '') +
+              stamp +
             '</div>';
         return (
-          '<article class="project-card reveal' + (p.status === "paused" ? " is-paused" : "") + '" style="--p:' + progress + '%;transition-delay:' + ((i % 4) * 80) + 'ms">' +
+          '<article class="project-card reveal' + (p.status === "paused" ? " is-paused" : "") + (p.status === "completed" ? " is-completed" : "") + '" style="--p:' + progress + '%;transition-delay:' + ((i % 4) * 80) + 'ms">' +
             '<div class="project-card-inner">' +
               '<div class="project-back">' +
                 '<span class="project-back-mark">?</span>' +

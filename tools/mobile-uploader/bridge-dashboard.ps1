@@ -39,6 +39,7 @@ $gray    = [System.Drawing.ColorTranslator]::FromHtml("#7A7F8F")
 $baseUrl = "http://127.0.0.1:8390"
 $pushFile = Join-Path $env:LOCALAPPDATA "MobileBridge\\_push-state.json"
 $batPath  = Join-Path $PSScriptRoot "启动桥接.bat"
+$vbsPath = Join-Path $PSScriptRoot "启动桥接-静默.vbs"
 
 # ---------- 脚本级状态 ----------
 $script:wasUp    = $false
@@ -249,11 +250,13 @@ $btnClose.Add_Click({ Hide-Panel; $ni.ShowBalloonTip(1500, "桥接面板", "已�
 $mShow.Add_Click({ Show-Panel })
 $ni.Add_DoubleClick({ Show-Panel })
 
-$btnStart.Add_Click({
-  if (Test-Path $batPath) {
-    try { Start-Process -FilePath $batPath -WindowStyle Minimized; Add-Log "手动启动桥接…" $amber } catch { Add-Log ("启动失败: " + $_.Exception.Message) $red }
-  } else { Add-Log "找不到 启动桥接.bat" $red }
-})
+function Start-BridgeSilent {
+  if (Test-Path $vbsPath) {
+    try { Start-Process -FilePath "wscript.exe" -ArgumentList ('"' + $vbsPath + '"'); Add-Log "手动启动桥接（无窗口后台）…" $amber } catch { Add-Log ("启动失败: " + $_.Exception.Message) $red }
+  } else { Add-Log "找不到 启动桥接-静默.vbs" $red }
+}
+$btnStart.Add_Click({ Start-BridgeSilent })
+$mStart.Add_Click({ Start-BridgeSilent })
 $btnMon.Add_Click({ try { Start-Process ($baseUrl + "/monitor") } catch { Add-Log "无法打开监控页" $red } })
 
 # ---------- 异步轮询（桥接挂了也不会阻塞 UI 线程）----------

@@ -218,7 +218,10 @@ fetch(base + "/monitor-data").then(function(r){ return r.json(); }).then(functio
 }).catch(function(){});
 fetch(base + "/info").then(function(r){ return r.json(); }).then(function(j){
   if (j && j.ips && j.ips.length){
-    j.ips.forEach(function(ip){ qrCard("http://" + ip + ":" + j.port + "/?t=" + j.token, "扫码连接（" + ip + "）"); });
+    j.ips.forEach(function(ip){
+      qrCard("http://" + ip + ":" + j.port + "/?t=" + j.token, "扫码连接（" + ip + "）");
+      qrCard("http://" + ip + ":" + j.port + "/download/%E4%B8%8A%E4%BC%A0%E5%99%A8.apk", "下载上传器 App（" + ip + "）");
+    });
   } else { qrCard("", "(获取本机地址失败)"); }
 }).catch(function(){});
 setInterval(function(){
@@ -349,6 +352,20 @@ function startServer(cfg){
     const authed = tok === token && !!token;
     function deny(code, msg){ try { req.resume(); } catch {}; json(res, code, { error: msg }); return; }
     const url = () => { try { return new URL(req.url, "http://x"); } catch { return null; } };
+    // URL 解码：先按 UTF-8（decodeURIComponent），失败再按 GBK（Windows 老客户端/curl 把中文按 GBK 编码成 %XX）
+    function decodeFlex(s, fb){
+      if (typeof s !== "string") return fb;
+      try { return decodeURIComponent(s); } catch {}
+      try {
+        const bytes = [];
+        const re = /%[0-9A-Fa-f]{2}|./g;
+        for (let m; (m = re.exec(s)); ){
+          if (m[0][0] === "%"){ bytes.push(parseInt(m[0].slice(1), 16)); }
+          else { const b = Buffer.from(m[0], "latin1"); for (const x of b) bytes.push(x); }
+        }
+        return new TextDecoder("gbk").decode(Buffer.from(bytes));
+      } catch { return fb; }
+    }
 
     // GET /info — addresses + port + token for the monitor QR codes
     if (req.method === "GET" && req.url.split("?")[0] === "/info"){
@@ -407,7 +424,7 @@ function startServer(cfg){
     // GET /thumb?p=<rel>&site=<key> — serve a thumbnail
     if (req.method === "GET" && req.url.split("?")[0] === "/thumb"){
       const u = url(); if (!u) return deny(400, "bad uri");
-      let p; try { p = decodeURIComponent(u.searchParams.get("p") || ""); } catch { return deny(400, "bad uri"); }
+      let p = decodeFlex(u.searchParams.get("p") || "", "");
       if (!p){ json(res, 404, { error: "no thumb" }); return; }
       const sc = resolveSite(req);
       const base = path.join(sc.siteRoot, sc.thumbsDir);
@@ -794,7 +811,8 @@ function startServer(cfg){
       const u0 = req.url.split("?")[0];
       let rel;
       if (u0 === "/") { rel = "index.html"; }
-      else { try { rel = decodeURIComponent(u0.slice(1)); } catch { return deny(400, "bad uri"); } }
+      else { try { rel = decodeFlex(u0.slice(1), null); } catch { return deny(400, "bad uri"); } }
+      if (rel == null){ return deny(400, "bad uri"); }
       const fp = path.join(appDir, rel);
       const inside = fp === appDir || fp.startsWith(appDir + path.sep);
       let isFile = false;

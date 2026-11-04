@@ -510,6 +510,31 @@ code {
 .project-progress.paused i { background: linear-gradient(90deg, var(--ink-faint), #aaa); }
 .project-card.is-paused { opacity: .82; }
 
+/* 已完成：卡面红色印章（闪卡感） */
+.project-card.is-completed .project-body { padding-bottom: 74px; }
+.project-stamp {
+  position: absolute;
+  right: 16px;
+  bottom: 18px;
+  font-family: "Songti SC", "STSong", "SimSun", "Noto Serif SC", serif;
+  font-size: 1.02rem;
+  font-weight: 800;
+  letter-spacing: 4px;
+  line-height: 1.3;
+  color: #c0392b;
+  padding: 3px 11px 4px 14px;
+  border: 3px solid #c0392b;
+  border-radius: 7px;
+  transform: rotate(-9deg);
+  opacity: .84;
+  pointer-events: none;
+  white-space: nowrap;
+  box-shadow: inset 0 0 0 1px rgba(192, 57, 43, .55);
+  text-shadow: 0 0 1px rgba(192, 57, 43, .4);
+}
+.project-card.is-completed .project-card-inner { border-color: rgba(192, 57, 43, .28); }
+.project-card.is-completed:hover .project-card-inner { border-color: rgba(192, 57, 43, .45); }
+
 /* 进度条入场动画 */
 .project-card .project-progress i { width: 0; }
 .project-card.is-visible .project-progress i { width: var(--p); }

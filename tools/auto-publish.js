@@ -96,9 +96,11 @@ function readVersion(){
     log("2/7 备份 changelog/version → .bak");
     for (const f of [chg, ver]) if (fs.existsSync(f)) fs.copyFileSync(f, f + ".bak");
 
-    // 3. 记录更新历史
+    // 3. 记录更新历史（情侣站等无 analyze_and_record.js 的仓库自动跳过）
     log("3/7 analyze_and_record.js…");
-    run(NODE, [path.join(TOOLS, "analyze_and_record.js")], 300);
+    const anr = path.join(TOOLS, "analyze_and_record.js");
+    if (fs.existsSync(anr)) run(NODE, [anr], 300);
+    else log("  （跳过：该仓库无 analyze_and_record.js）");
 
     // 4. 构建（版本 c+1/d+1，重生成 data.js + index.html?v）
     log("4/7 build.js…");
@@ -114,15 +116,26 @@ function readVersion(){
     const vAfter = readVersion();
     git(["commit", "-m", "更新内容 " + nowTs()], true);
 
-    // 7. 推送（github-push-gui.ps1 -NoGui：探活 443 + 带重试；失败不阻断）
-    log("7/7 推送（github-push -NoGui）…");
+    // 7. 推送（github-push-gui.ps1 -NoGui：探活 443 + 带重试；缺失时 fallback 普通 git push 重试 3 次）
+    log("7/7 推送…");
     const ps = path.join(TOOLS, "github-push-gui.ps1");
-    if (!fs.existsSync(ps)) throw new Error("缺少 tools/github-push-gui.ps1");
-    const r = cp.spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps, "-Repo", REPO, "-NoGui"],
-      { cwd: REPO, encoding: "utf8", timeout: 20 * 60 * 1000, windowsHide: true });
-    const pout = (r.stdout || "") + "\n" + (r.stderr || "");
-    const last = pout.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(" | ");
-    const pushOk = r.status === 0 && /SUCCESS/.test(pout);
+    let pushOk = false, last = "";
+    if (fs.existsSync(ps)){
+      const r = cp.spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps, "-Repo", REPO, "-NoGui"],
+        { cwd: REPO, encoding: "utf8", timeout: 20 * 60 * 1000, windowsHide: true });
+      const pout = (r.stdout || "") + "\n" + (r.stderr || "");
+      last = pout.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(" | ");
+      pushOk = r.status === 0 && /SUCCESS/.test(pout);
+    } else {
+      log("  （未找到 github-push-gui.ps1，改用普通 git push，最多重试 3 次）");
+      for (let i = 1; i <= 3 && !pushOk; i++){
+        const rr = cp.spawnSync("git", ["push"], { cwd: REPO, encoding: "utf8", timeout: 300000, windowsHide: true });
+        const rrout = (rr.stdout || "") + "\n" + (rr.stderr || "");
+        last = rrout.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(" | ");
+        pushOk = rr.status === 0;
+        if (!pushOk && i < 3){ log("  推送失败（第 " + i + " 次）：" + last + "，3s 后重试…"); cp.spawnSync("cmd", ["/c", "timeout /t 3 /nobreak >nul"], { windowsHide: true }); }
+      }
+    }
     const elapsed = (((Date.now() - t0) / 1000).toFixed(1)) + "s";
     if (!pushOk){
       log("推送失败：" + (last || ("exit " + r.status)));
