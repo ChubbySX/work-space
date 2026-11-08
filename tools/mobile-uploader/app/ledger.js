@@ -133,6 +133,15 @@ if (typeof document !== 'undefined') {
       '.l-month-row{display:flex;gap:8px;align-items:center;padding:10px;border:1px solid #333;border-radius:8px;margin:6px 0;background:#111827;font-size:12px;cursor:pointer}',
       '.l-month-row .k{flex:0 0 70px;color:#cde;font-weight:600}',
       '.l-month-row span{flex:1}',
+      '.l-wallet-btn{display:inline-block;margin-left:8px;padding:2px 10px;border:1px solid #5a8;border-radius:20px;color:#5ad676;font-size:11px;cursor:pointer;vertical-align:middle}',
+      '.l-wallet-btn:active{background:#2a4}',
+      '.l-wallet-total{text-align:center;padding:12px 0 4px}',
+      '.l-wallet-amount{display:block;font-size:34px;font-weight:700;margin-top:4px}',
+      '.l-wallet-amount.pos{color:#5ad676}',
+      '.l-wallet-amount.neg{color:#e85555}',
+      '.l-wallet-chart-wrap{margin-top:10px;background:#111827;border:1px solid #333;border-radius:8px;padding:8px}',
+      'canvas.l-wallet-chart{width:100%;display:block}',
+      '.l-wallet-hint{font-size:11px;color:#9aa;text-align:center;margin-top:10px}',
       '.l-submit{width:100%;padding:11px;border:none;border-radius:6px;background:#3a5;color:#fff;font-size:15px;font-weight:600}',
       '.l-submit:disabled{background:#455}',
       '.l-msg{font-size:12px;margin-top:8px;min-height:16px}',
@@ -152,7 +161,7 @@ if (typeof document !== 'undefined') {
     _summaryData = null;
     _ledgerEl.innerHTML =
       '<div class="l-hero">'
-      + '<div class="l-hero-label">本月可用余额</div>'
+      + '<div class="l-hero-label">本月可用余额 <span class="l-wallet-btn" id="lWalletBtn">💰 钱包</span></div>'
       + '<div class="l-hero-amount" id="lHero">—</div>'
       + '<div class="l-hero-sub" id="lPrevMonth">上月可用余额：—</div>'
       + '</div>'
@@ -192,6 +201,8 @@ if (typeof document !== 'undefined') {
     document.getElementById('lPrevMonth').addEventListener('click', function() {
       if (_summaryData && _summaryData.monthly) showMonthHistory(_summaryData.monthly);
     });
+    // 钱包入口
+    document.getElementById('lWalletBtn').addEventListener('click', showWallet);
     loadResults();
     loadRecent();
   }
@@ -733,6 +744,80 @@ if (typeof document !== 'undefined') {
         mask.remove();
         loadRecent();
       });
+    }
+  }
+
+  // ── 钱包：总金额 + 每月结余折线图（负值向下/红色） ──
+  function showWallet() {
+    if (!_summaryData || !_summaryData.wallet) { alert('钱包数据不可用'); return; }
+    var w = _summaryData.wallet;
+    var mask = document.createElement('div');
+    mask.className = 'l-mask';
+    mask.innerHTML = '<div class="l-detail">'
+      + '<div class="l-detail-head"><span class="l-detail-title">💰 钱包</span><button class="l-detail-x" id="lWalletX">✕</button></div>'
+      + '<div class="l-wallet-total"><span class="ls-l">总金额</span>'
+      + '<span class="l-wallet-amount ' + ((w.total || 0) >= 0 ? 'pos' : 'neg') + '" id="lWalletAmount">' + formatAmount(w.total || 0) + '</span></div>'
+      + '<div class="l-wallet-chart-wrap"><canvas class="l-wallet-chart" id="lWalletChart" width="400" height="170"></canvas></div>'
+      + '<div class="l-wallet-hint">每月结余转入钱包（正加 · 负减）</div>'
+      + '</div>';
+    document.body.appendChild(mask);
+    document.getElementById('lWalletX').addEventListener('click', function() { mask.remove(); });
+    mask.addEventListener('click', function(e) { if (e.target === mask) mask.remove(); });
+    drawWalletChart(document.getElementById('lWalletChart'), w.months || []);
+  }
+
+  function drawWalletChart(canvas, months) {
+    var ctx = canvas.getContext('2d');
+    var W = canvas.width, H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#111827';
+    ctx.fillRect(0, 0, W, H);
+    if (!months || !months.length) {
+      ctx.fillStyle = '#9aa';
+      ctx.font = '12px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('暂无钱包记录', W / 2, H / 2);
+      return;
+    }
+    var n = months.length;
+    var baseY = H - 30;         // 基线（0 线）
+    var chartH = H - 45;        // 可用绘图高度
+    var maxAbs = 1;
+    for (var i = 0; i < n; i++) {
+      var av = months[i].available || 0;
+      if (Math.abs(av) > maxAbs) maxAbs = Math.abs(av);
+    }
+    var slot = W / n;
+    var barW = Math.max(4, slot * 0.6);
+    // 基线
+    ctx.strokeStyle = '#444';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, baseY + 0.5);
+    ctx.lineTo(W, baseY + 0.5);
+    ctx.stroke();
+    // 柱子：正值向上（绿），负值向下（红）
+    for (var j = 0; j < n; j++) {
+      var v = months[j].available || 0;
+      var h = Math.round(Math.abs(v) / maxAbs * (chartH / 2 - 6));
+      if (h < 1) h = 1;
+      var x = j * slot + (slot - barW) / 2;
+      if (v >= 0) {
+        ctx.fillStyle = '#5ad676';
+        ctx.fillRect(x, baseY - h, barW, h);
+      } else {
+        ctx.fillStyle = '#e85555';
+        ctx.fillRect(x, baseY, barW, h);
+      }
+    }
+    // 月标签（最多标 7 个，均分取）
+    ctx.fillStyle = '#9aa';
+    ctx.font = '10px sans-serif';
+    ctx.textAlign = 'center';
+    var step = Math.ceil(n / 7);
+    for (var k = 0; k < n; k += step) {
+      var lab = String(months[k].month).slice(5) || '';
+      ctx.fillText(lab, k * slot + slot / 2, H - 12);
     }
   }
 
