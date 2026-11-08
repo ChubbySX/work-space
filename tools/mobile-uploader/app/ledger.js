@@ -20,6 +20,7 @@ function buildRecord(form) {
   }
   if (form.category) record.category = form.category;
   if (form.note) record.note = form.note;
+  if (form.image) record.image = form.image;
   return record;
 }
 
@@ -35,6 +36,7 @@ if (typeof document !== 'undefined') {
   var _selType = 'expense'; // 默认选中"消费"
   var _summaryData = null;  // 存储 /ledger/results 的返回，供分期详情查阅
   var _editingId = null;    // 编辑模式时存记录 ID
+  var _pendingImage = null; // 待上传图片 {name, data(base64)}
 
   // 自包含工具函数（不依赖 app.js 的 const 作用域变量）
   function lUrl() { return document.getElementById('url').value.replace(/\/+$/, ''); }
@@ -44,9 +46,11 @@ if (typeof document !== 'undefined') {
   var TYPE_META = {
     income:      { icon: '🟢', label: '收入', cls: 'l-income' },
     expense:     { icon: '🔴', label: '消费', cls: 'l-expense' },
-    purchase:    { icon: '🟡', label: '购买', cls: 'l-purchase' },
     installment: { icon: '🔵', label: '分期', cls: 'l-installment' }
   };
+
+  var INCOME_CATEGORIES = ['生活费', '外快', '工资', '其它'];
+  var EXPENSE_CATEGORIES = ['娱乐', '餐饮', '工具', '其它'];
 
   // ── CSS 注入（只一次） ──
   function injectCss() {
@@ -98,6 +102,12 @@ if (typeof document !== 'undefined') {
       '.l-pill.on[data-type="installment"]{background:#234;color:#6c9ce8;border-color:#346}',
       '.l-field{width:100%;padding:9px;border:1px solid #444;border-radius:6px;background:#222236;color:#eee;box-sizing:border-box;margin-bottom:8px}',
       '.l-field[hidden]{display:none}',
+      '.l-select{width:100%;padding:9px;border:1px solid #444;border-radius:6px;background:#222236;color:#eee;box-sizing:border-box;margin-bottom:8px;-webkit-appearance:none;appearance:none}',
+      '.l-img-row{display:flex;align-items:center;gap:8px;margin-bottom:8px}',
+      '.l-img-pick{flex:1;padding:9px;border:1px solid #444;border-radius:6px;background:#222236;color:#9aa;font-size:12px;cursor:pointer;text-align:center}',
+      '.l-img-pick.has{border-color:#3a5;color:#5ad676}',
+      '.l-card-thumb{width:30px;height:30px;border-radius:6px;object-fit:cover;margin-top:6px;display:block;border:1px solid #444}',
+      '.l-card-daily{font-size:11px;color:#8ad;margin-top:4px}',
       '.l-submit{width:100%;padding:11px;border:none;border-radius:6px;background:#3a5;color:#fff;font-size:15px;font-weight:600}',
       '.l-submit:disabled{background:#455}',
       '.l-msg{font-size:12px;margin-top:8px;min-height:16px}',
@@ -148,6 +158,26 @@ if (typeof document !== 'undefined') {
     }
   }
 
+  function categoryOptions(sel) {
+    var cats = (sel === 'income') ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+    return cats.map(function(c) {
+      return '<option value="' + c + '">' + c + '</option>';
+    }).join('');
+  }
+
+  // 编辑旧记录时若分类不在固定列表，附加「原值」option 保持不丢
+  function fillCategorySelect(sel, value) {
+    var selEl = document.getElementById('lCategory');
+    if (!selEl) return;
+    var cats = (sel === 'income') ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+    var extra = '';
+    if (value && cats.indexOf(value) === -1) {
+      extra = '<option value="' + value + '">' + value + '（原值）</option>';
+    }
+    selEl.innerHTML = categoryOptions(sel) + extra;
+    selEl.value = value || cats[0];
+  }
+
   function renderForm(container) {
     var pills = Object.keys(TYPE_META).map(function(t) {
       var m = TYPE_META[t];
@@ -158,14 +188,18 @@ if (typeof document !== 'undefined') {
     container.innerHTML = pills
       + '<input type="date" class="l-field" id="lDate">'
       + '<input type="number" class="l-field" id="lAmount" placeholder="金额" step="0.01">'
-      + '<input type="text" class="l-field" id="lItem" placeholder="物品名称">'
-      + '<input type="text" class="l-field" id="lCategory" placeholder="分类（如餐饮/交通/工资）">'
+      + '<select class="l-select" id="lCategory"></select>'
       + '<input type="text" class="l-field" id="lNote" placeholder="备注">'
       + '<div id="lInstFields" hidden>'
       + '<input type="number" class="l-field" id="lTotal" placeholder="分期总额" step="0.01">'
       + '<input type="number" class="l-field" id="lPeriods" placeholder="期数（如12）">'
       + '<input type="text" class="l-field" id="lPaidMonths" placeholder="已还月份（逗号分隔，如2026-10,2026-11）">'
       + '</div>'
+      + '<div class="l-img-row">'
+      + '<button type="button" class="l-img-pick" id="lImgPick">📷 添加图片</button>'
+      + '<img class="l-card-thumb" id="lImgThumb" style="display:none">'
+      + '</div>'
+      + '<input type="file" class="l-field" id="lImgFile" accept="image/*" style="display:none">'
       + '<button class="l-submit" id="lSubmit">' + (_editingId ? '保存修改' : '提交记录') + '</button>'
       + '<div class="l-msg" id="lMsg"></div>';
 
@@ -181,6 +215,25 @@ if (typeof document !== 'undefined') {
     }
     // 提交
     document.getElementById('lSubmit').addEventListener('click', submit);
+    // 图片选择
+    var pick = document.getElementById('lImgPick');
+    var fileEl = document.getElementById('lImgFile');
+    var thumb = document.getElementById('lImgThumb');
+    if (pick && fileEl) {
+      pick.addEventListener('click', function() { fileEl.click(); });
+      fileEl.addEventListener('change', function() {
+        var f = fileEl.files && fileEl.files[0];
+        if (!f) return;
+        var reader = new FileReader();
+        reader.onload = function() {
+          _pendingImage = { name: f.name, data: String(reader.result).split(',')[1] };
+          pick.textContent = '🖼 已选 ' + f.name;
+          pick.classList.add('has');
+          if (thumb) { thumb.style.display = 'block'; thumb.src = String(reader.result); }
+        };
+        reader.readAsDataURL(f);
+      });
+    }
     // 默认日期=今天
     document.getElementById('lDate').value = new Date().toISOString().slice(0, 10);
     syncFields();
@@ -190,16 +243,13 @@ if (typeof document !== 'undefined') {
   function syncFields() {
     var t = _selType;
     var amt = document.getElementById('lAmount');
-    var item = document.getElementById('lItem');
     var inst = document.getElementById('lInstFields');
     if (amt) {
       amt.hidden = (t === 'installment');
       if (t !== 'installment') amt.placeholder = '金额';
     }
     if (inst) inst.hidden = (t !== 'installment');
-    if (item) {
-      item.placeholder = (t === 'purchase' || t === 'installment') ? '物品名称（必填）' : '物品名称（选填）';
-    }
+    fillCategorySelect(t, null);
   }
 
   // ── 编辑模式：填充表单 ──
@@ -234,10 +284,20 @@ if (typeof document !== 'undefined') {
         } else {
           document.getElementById('lAmount').value = rec.amount || '';
         }
-        document.getElementById('lItem').value = rec.item || '';
-        document.getElementById('lCategory').value = rec.category || '';
         document.getElementById('lNote').value = rec.note || '';
+        _pendingImage = null;
+        var pick = document.getElementById('lImgPick');
+        var thumb = document.getElementById('lImgThumb');
+        if (rec.image) {
+          if (pick) { pick.textContent = '🖼 已有图片（点此更换）'; pick.classList.add('has'); }
+          if (thumb) {
+            thumb.style.display = 'block';
+            thumb.src = lUrl() + '/ledgerimg?f=' + encodeURIComponent(String(rec.image).split('/').pop());
+          }
+        } else if (pick) { pick.textContent = '📷 添加图片'; pick.classList.remove('has'); }
         syncFields();
+        // 最后设置分类（syncFields 会重置为默认项，必须在它之后）
+        fillCategorySelect(rec.type, rec.category || null);
       })
       .catch(function(e) {
         var msg = document.getElementById('lMsg');
@@ -274,7 +334,6 @@ if (typeof document !== 'undefined') {
       type: _selType,
       date: document.getElementById('lDate').value,
       amount: document.getElementById('lAmount').value,
-      item: document.getElementById('lItem').value,
       category: document.getElementById('lCategory').value,
       note: document.getElementById('lNote').value
     };
@@ -287,69 +346,90 @@ if (typeof document !== 'undefined') {
     msg.style.color = '#e8b442';
     msg.textContent = _editingId ? '保存中…' : '提交中…';
 
-    if (_editingId) {
-      // 修改模式：PATCH
-      fetch(lUrl() + '/ledger/records/' + encodeURIComponent(_editingId), {
-        method: 'PATCH',
-        headers: lHdr(),
-        body: JSON.stringify(record)
-      }).then(function(r) {
-        return r.text().then(function(txt) {
-          var j;
-          try { j = JSON.parse(txt); } catch { j = { ok: false, error: txt }; }
-          j._status = r.status;
-          return j;
-        });
-      }).then(function(j) {
-        if (j.ok) {
-          var m = TYPE_META[j.record.type] || {};
-          var val = j.record.amount || j.record.total || 0;
-          msg.style.color = '#5ad676';
-          msg.textContent = '✓ 已修改 ' + m.icon + ' ' + m.label + ' ' + formatAmount(val);
-          _editingId = null;
-          // 收起表单，防止误操作重复提交
-          var formEl = document.getElementById('lForm');
-          var addBtn = document.getElementById('lAddBtn');
-          if (formEl) formEl.hidden = true;
-          if (addBtn) addBtn.textContent = '✏️ 记一笔';
-          loadResults();
-          loadRecent();
-        } else {
-          msg.style.color = '#e85555';
-          var errMsg = j.errors ? j.errors.join('；') : j.error || ('修改失败(HTTP ' + (j._status || 0) + ')');
-          msg.textContent = '✖ ' + errMsg;
-        }
-      }).catch(function(e) {
-        msg.style.color = '#e85555';
-        msg.textContent = '✖ 网络错误：' + e.message;
-      });
-    } else {
-      // 新建模式：POST
+    // 图片：先上传（tag=记账 → ledgerimg/）拿到 file 再写记录 image 字段
+    var saveWithImage = function(rec, next) {
+      if (!_pendingImage) { next(rec); return; }
       fetch(lUrl() + '/upload', {
         method: 'POST',
         headers: lHdr(),
-        body: JSON.stringify({ type: 'ledger', record: record })
+        body: JSON.stringify({ type: 'ledger', tag: '记账', name: _pendingImage.name, data: _pendingImage.data })
       }).then(function(r) { return r.json(); }).then(function(j) {
-        if (j.ok) {
-          var m = TYPE_META[j.record.type] || {};
-          var val = j.record.amount || j.record.total || 0;
-          msg.style.color = '#5ad676';
-          msg.textContent = '✓ 已保存 ' + m.icon + ' ' + m.label + ' ' + formatAmount(val);
-          // 清空输入
-          document.getElementById('lAmount').value = '';
-          document.getElementById('lItem').value = '';
-          document.getElementById('lNote').value = '';
-          loadResults();
-          loadRecent();
-        } else {
-          msg.style.color = '#e85555';
-          msg.textContent = '✖ ' + (j.errors ? j.errors.join('；') : '提交失败');
-        }
+        if (j.ok && j.file) { rec.image = j.file; _pendingImage = null; }
+        next(rec);
       }).catch(function(e) {
         msg.style.color = '#e85555';
-        msg.textContent = '✖ 网络错误：' + e.message;
+        msg.textContent = '✖ 图片上传失败：' + e.message;
       });
-    }
+    };
+
+    saveWithImage(record, function(finalRec) {
+      if (_editingId) {
+        // 修改模式：PATCH
+        fetch(lUrl() + '/ledger/records/' + encodeURIComponent(_editingId), {
+          method: 'PATCH',
+          headers: lHdr(),
+          body: JSON.stringify(finalRec)
+        }).then(function(r) {
+          return r.text().then(function(txt) {
+            var j;
+            try { j = JSON.parse(txt); } catch { j = { ok: false, error: txt }; }
+            j._status = r.status;
+            return j;
+          });
+        }).then(function(j) {
+          if (j.ok) {
+            var m = TYPE_META[j.record.type] || {};
+            var val = j.record.amount || j.record.total || 0;
+            msg.style.color = '#5ad676';
+            msg.textContent = '✓ 已修改 ' + m.icon + ' ' + m.label + ' ' + formatAmount(val);
+            _editingId = null;
+            // 收起表单，防止误操作重复提交
+            var formEl = document.getElementById('lForm');
+            var addBtn = document.getElementById('lAddBtn');
+            if (formEl) formEl.hidden = true;
+            if (addBtn) addBtn.textContent = '✏️ 记一笔';
+            loadResults();
+            loadRecent();
+          } else {
+            msg.style.color = '#e85555';
+            var errMsg = j.errors ? j.errors.join('；') : j.error || ('修改失败(HTTP ' + (j._status || 0) + ')');
+            msg.textContent = '✖ ' + errMsg;
+          }
+        }).catch(function(e) {
+          msg.style.color = '#e85555';
+          msg.textContent = '✖ 网络错误：' + e.message;
+        });
+      } else {
+        // 新建模式：POST
+        fetch(lUrl() + '/upload', {
+          method: 'POST',
+          headers: lHdr(),
+          body: JSON.stringify({ type: 'ledger', record: finalRec })
+        }).then(function(r) { return r.json(); }).then(function(j) {
+          if (j.ok) {
+            var m = TYPE_META[j.record.type] || {};
+            var val = j.record.amount || j.record.total || 0;
+            msg.style.color = '#5ad676';
+            msg.textContent = '✓ 已保存 ' + m.icon + ' ' + m.label + ' ' + formatAmount(val);
+            // 清空输入
+            document.getElementById('lAmount').value = '';
+            document.getElementById('lNote').value = '';
+            var pick = document.getElementById('lImgPick');
+            if (pick) { pick.textContent = '📷 添加图片'; pick.classList.remove('has'); }
+            var thumb = document.getElementById('lImgThumb');
+            if (thumb) thumb.style.display = 'none';
+            loadResults();
+            loadRecent();
+          } else {
+            msg.style.color = '#e85555';
+            msg.textContent = '✖ ' + (j.errors ? j.errors.join('；') : '提交失败');
+          }
+        }).catch(function(e) {
+          msg.style.color = '#e85555';
+          msg.textContent = '✖ 网络错误：' + e.message;
+        });
+      }
+    });
   }
 
   // ── 加载汇总（仪表盘） ──
@@ -383,10 +463,12 @@ if (typeof document !== 'undefined') {
       var thisMonth = c.installmentUnpaid || 0;
       var nextMonth = 0;
       var remaining = 0;
+      // 口径统一：以汇总的 asOf（而非 new Date()）派生的"当前月/下月"
+      var asOfKey = (j.asOf || '').slice(0, 7);
+      var nextDate = new Date(asOfKey + '-01');
+      nextDate.setMonth(nextDate.getMonth() + 1);
+      var nextM = nextDate.getFullYear() + '-' + String(nextDate.getMonth() + 1).padStart(2, '0');
       if (j.installments && j.installments.length) {
-        var now = new Date();
-        var nextDate = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-        var nextM = nextDate.getFullYear() + '-' + String(nextDate.getMonth() + 1).padStart(2, '0');
         for (var i = 0; i < j.installments.length; i++) {
           var inst = j.installments[i];
           if (inst.future) {
@@ -448,22 +530,22 @@ if (typeof document !== 'undefined') {
     if (r.type === 'installment') {
       amount = r.total;
       var paid = (r.paidMonths || []).length;
-      var pct = r.periods > 0 ? Math.round(paid / r.periods * 100) : 0;
+      var pct = r.periods > 0 ? Math.min(100, Math.round(paid / r.periods * 100)) : 0;
       meta = (r.item || '') + ' · ' + paid + '/' + r.periods + '期';
       extra = '<div class="l-card-bar"><div class="l-card-bar-fill" style="width:' + pct + '%"></div></div>';
-      // 从 _summaryData 中查找分期详情
+      // 从 _summaryData 中查找分期详情（口径统一为汇总 asOf，避免查看历史月份时同屏双口径）
       if (_summaryData && _summaryData.installments) {
         var inst = _summaryData.installments.find(function(x) { return x.id === r.id; });
         if (inst && inst.future) {
           var dueArr = inst.future.due || [];
           var thisMonthDue = 0, nextMonthDue = 0;
-          var now = new Date();
-          var curM = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
-          var nextDate = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-          var nextM = nextDate.getFullYear() + '-' + String(nextDate.getMonth() + 1).padStart(2, '0');
+          var curKey = (_summaryData.asOf || '').slice(0, 7);
+          var nextD = new Date(curKey + '-01');
+          nextD.setMonth(nextD.getMonth() + 1);
+          var nextMk = nextD.getFullYear() + '-' + String(nextD.getMonth() + 1).padStart(2, '0');
           for (var k = 0; k < dueArr.length; k++) {
-            if (dueArr[k].month === curM) thisMonthDue = dueArr[k].amount;
-            if (dueArr[k].month === nextM) nextMonthDue = dueArr[k].amount;
+            if (dueArr[k].month === curKey) thisMonthDue = dueArr[k].amount;
+            if (dueArr[k].month === nextMk) nextMonthDue = dueArr[k].amount;
           }
           detail = '<div class="l-inst-detail">'
             + '本月待还：<span>' + formatAmount(thisMonthDue) + '</span> · '
@@ -473,20 +555,39 @@ if (typeof document !== 'undefined') {
         }
       }
     } else if (r.type === 'purchase') {
+      // 旧数据兼容（迁移后不应出现）
       meta = (r.item || '') + ' · ' + (r.category || '');
     } else {
       meta = (r.category || '') + ' · ' + (r.date || '').slice(5);
     }
 
-    return '<div class="l-card">'
+    // 缩略图（记账图片，经 /ledgerimg 读取）
+    var thumb = '';
+    if (r.image) {
+      thumb = '<img class="l-card-thumb" src="' + lUrl() + '/ledgerimg?f=' + encodeURIComponent(String(r.image).split('/').pop()) + '" alt="">';
+    }
+    // 日均（从汇总的 amortizations 按 id 查找）
+    var daily = '';
+    if (_summaryData && _summaryData.amortizations) {
+      for (var ai = 0; ai < _summaryData.amortizations.length; ai++) {
+        if (_summaryData.amortizations[ai].id === r.id && _summaryData.amortizations[ai].daily != null) {
+          daily = '<div class="l-card-daily">日均 ' + formatAmount(_summaryData.amortizations[ai].daily) + '</div>';
+          break;
+        }
+      }
+    }
+
+    return '<div class="l-card" data-id="' + r.id + '">'
       + '<div class="l-card-top">'
       + '<span class="l-card-icon">' + m.icon + '</span>'
       + '<span class="l-card-type">' + m.label + '</span>'
       + '<span class="l-card-amount ' + m.cls + '">' + formatAmount(amount || 0) + '</span>'
       + '</div>'
       + '<div class="l-card-meta">' + meta + '</div>'
+      + thumb
       + extra
       + detail
+      + daily
       + '<div class="l-card-actions">'
       + '<button class="l-card-btn edit" data-id="' + r.id + '">修改</button>'
       + '<button class="l-card-btn danger" data-id="' + r.id + '">删除</button>'
