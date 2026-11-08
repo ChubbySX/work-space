@@ -142,3 +142,66 @@ test('ledger endpoints return 503 without ledgerEngine', async () => {
     assert.strictEqual(r.status, 503);
   } finally { srv.close(); }
 });
+
+// ── Task 3: 记账图片上传 /ledgerimg ──
+
+test('POST /upload type=ledger with data writes ledgerimg (not inbox) and returns file', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'bridge-ledgerimg-'));
+  const photoB64 = Buffer.from('fake-png-bytes-0123456789').toString('base64');
+  const srv = startServer({ token: 'test-token', bindPort: 0, uploadRoot: tmpDir });
+  const port = getPort(srv);
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/upload`, {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer test-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'ledger', tag: '记账', name: 'photo.jpg', data: photoB64 })
+    });
+    assert.strictEqual(r.status, 200);
+    const j = await r.json();
+    assert.ok(j.ok);
+    assert.ok(j.id);
+    assert.ok(j.file);
+    assert.ok(j.file.startsWith('ledgerimg/'), `file should be under ledgerimg/, got ${j.file}`);
+    // 图片真实落盘
+    const diskPath = path.join(tmpDir, ...j.file.split('/'));
+    assert.ok(fs.existsSync(diskPath));
+    assert.strictEqual(fs.readFileSync(diskPath).toString(), 'fake-png-bytes-0123456789');
+    // 不进相册队列（_inbox.json 不出现）
+    assert.ok(!fs.existsSync(path.join(tmpDir, '_inbox.json')));
+  } finally { srv.close(); try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {} }
+});
+
+test('GET /ledgerimg?f= reads back the uploaded image', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'bridge-ledgerimg-'));
+  const photoB64 = Buffer.from('hello-image-bytes').toString('base64');
+  const srv = startServer({ token: 'test-token', bindPort: 0, uploadRoot: tmpDir });
+  const port = getPort(srv);
+  try {
+    const up = await fetch(`http://127.0.0.1:${port}/upload`, {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer test-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'ledger', tag: '记账', name: 'photo.jpg', data: photoB64 })
+    });
+    const j = await up.json();
+    const fname = j.file.split('/')[1];
+    const r = await fetch(`http://127.0.0.1:${port}/ledgerimg?f=${encodeURIComponent(fname)}`, {
+      headers: { 'Authorization': 'Bearer test-token' }
+    });
+    assert.strictEqual(r.status, 200);
+    const buf = Buffer.from(await r.arrayBuffer());
+    assert.strictEqual(buf.toString(), 'hello-image-bytes');
+    assert.strictEqual(r.headers.get('content-type') || '', 'image/jpeg');
+  } finally { srv.close(); try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {} }
+});
+
+test('GET /ledgerimg?f= rejects path traversal', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'bridge-ledgerimg-'));
+  const srv = startServer({ token: 'test-token', bindPort: 0, uploadRoot: tmpDir });
+  const port = getPort(srv);
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/ledgerimg?f=${encodeURIComponent('../ledger.json')}`, {
+      headers: { 'Authorization': 'Bearer test-token' }
+    });
+    assert.strictEqual(r.status, 400);
+  } finally { srv.close(); try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {} }
+});

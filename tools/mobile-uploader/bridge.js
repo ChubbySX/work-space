@@ -440,6 +440,25 @@ function startServer(cfg){
       return;
     }
 
+    // GET /ledgerimg?f=<文件名> — serve a ledger attachment image (from uploadRoot/ledgerimg/)
+    if (req.method === "GET" && req.url.split("?")[0] === "/ledgerimg"){
+      const u = url(); if (!u) return deny(400, "bad uri");
+      let f = decodeFlex(u.searchParams.get("f") || "", "");
+      if (!f){ json(res, 404, { error: "no image" }); return; }
+      const sc = resolveSite(req);
+      const base = path.join(sc.uploadRoot, "ledgerimg");
+      const fp = path.resolve(base, f);
+      if (fp !== base && !fp.startsWith(base + path.sep)){ return deny(400, "bad path"); }
+      try {
+        if (fs.statSync(fp).isFile()){
+          res.writeHead(200, { "Content-Type": "image/jpeg", "Cache-Control": "max-age=3600" });
+          fs.createReadStream(fp).pipe(res); return;
+        }
+      } catch {}
+      json(res, 404, { error: "no image" });
+      return;
+    }
+
     // GET /history?site=<key> — inbox newest-first
     if (req.method === "GET" && req.url.split("?")[0] === "/history"){
       if (!authed){ return deny(401, "unauthorized"); }
@@ -593,6 +612,22 @@ function startServer(cfg){
       json(res, 200, ledgerEngine.getRecords({ type: u.searchParams.get("type") || undefined, month: u.searchParams.get("month") || undefined }));
       return;
     }
+    // POST /ledger/records — 记账新建（统一记账通道，供 App/网页调用；/upload type=ledger 保留兼容）
+    if (req.method === "POST" && req.url.split("?")[0] === "/ledger/records") {
+      if (!authed) { return deny(401, "unauthorized"); }
+      if (!ledgerEngine) { return deny(503, "ledger engine not available"); }
+      let body = "";
+      req.on("data", c => { body += c; if (body.length > 65536) { deny(413, "too large"); body = ""; } });
+      req.on("end", () => {
+        if (!body) return;
+        let j;
+        try { j = JSON.parse(body); } catch { return deny(400, "bad json"); }
+        ledgerEngine.processRecord(j.record || j)
+          .then(r => json(res, r && r.ok ? 201 : 400, r))
+          .catch(e => json(res, 500, { error: String(e) }));
+      });
+      return;
+    }
     if (req.method === "PATCH" && req.url.split("?")[0].startsWith("/ledger/records/")) {
       if (!authed) { return deny(401, "unauthorized"); }
       if (!ledgerEngine) { return deny(503, "ledger engine not available"); }
@@ -634,6 +669,21 @@ function startServer(cfg){
         if (tooBig) return;
         let j;
         try { j = JSON.parse(body); } catch { return deny(400, "bad json"); }
+        // 记账图片：tag==='记账'（或 type==='ledger' 且带 data）时 base64 写专用目录 uploadRoot/ledgerimg/
+        // （不 appendInbox，不进相册队列），返回 {ok, id, file}
+        if (typeof j.data === 'string' && (j.tag === '记账' || j.type === 'ledger')) {
+          const sc = j.site && SITES[j.site] ? SITES[j.site] : SITES[defaultSiteKey];
+          const imgDir = path.join(sc.uploadRoot, 'ledgerimg');
+          try { fs.mkdirSync(imgDir, { recursive: true }); } catch {}
+          const id = tsId() + "_" + crypto.randomBytes(3).toString("hex");
+          const fname = `${id}_${safeName(j.name || 'img.jpg')}`;
+          try {
+            const buf = Buffer.from(j.data, "base64");
+            fs.writeFileSync(path.join(imgDir, fname), buf);
+            json(res, 200, { ok: true, id, file: `ledgerimg/${fname}` });
+          } catch (e){ json(res, 500, { error: String(e) }); }
+          return;
+        }
         if (j.type === 'ledger') {
           if (!ledgerEngine) { return deny(503, "ledger engine not available"); }
           ledgerEngine.processRecord(j.record || j)
@@ -713,13 +763,18 @@ function startServer(cfg){
         if (tooBig) return;
         let j; try { j = JSON.parse(body); } catch { return deny(400, "bad json"); }
         const text = String(j.text || "").trim();
-        if (!text){ return deny(400, "empty text"); }
+        const intent = j.intent || "command";
+        if (!text && intent !== "publish"){ return deny(400, "empty text"); }
         const sc = j.site && SITES[j.site] ? SITES[j.site] : SITES[defaultSiteKey];
         const id = tsId() + "_" + crypto.randomBytes(3).toString("hex");
         const arr = readReq(sc.uploadRoot);
-        arr.push({ id, intent: j.intent || "command", text, ts: id, status: "pending", site: sc.key });
+        arr.push({ id, intent, text: text || "(无备注)", ts: id, status: "pending", site: sc.key });
         if (arr.length > 50) arr.splice(0, arr.length - 50);
         writeReq(sc.uploadRoot, arr);
+        // publish 请求自动触发发布（无需等 agent 回话处理）
+        if (intent === "publish" && !publishRunning){
+          runPublish(sc.siteRoot, "");
+        }
         json(res, 200, { ok: true, id });
       });
       return;
