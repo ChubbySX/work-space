@@ -37,6 +37,9 @@ if (typeof document !== 'undefined') {
   var _summaryData = null;  // 存储 /ledger/results 的返回，供分期详情查阅
   var _editingId = null;    // 编辑模式时存记录 ID
   var _pendingImage = null; // 待上传图片 {name, data(base64)}
+  var _filterFrom = null;   // 日期筛选起点（YYYY-MM-DD，null=不限）
+  var _filterTo = null;     // 日期筛选终点（YYYY-MM-DD，null=不限）
+  var _monthDrill = null;   // 下钻月份（YYYY-MM，设置后列表只显示该月记录）
 
   // 自包含工具函数（不依赖 app.js 的 const 作用域变量）
   function lUrl() { return document.getElementById('url').value.replace(/\/+$/, ''); }
@@ -121,6 +124,15 @@ if (typeof document !== 'undefined') {
       '.l-detail-btn{flex:1;padding:10px;border:1px solid #444;border-radius:8px;background:#222236;color:#cde;font-size:14px;cursor:pointer;text-align:center}',
       '.l-detail-btn.primary{border-color:#3a5;color:#5ad676}',
       '.l-uploading{opacity:.55;pointer-events:none}',
+      '.l-hero-sub{font-size:12px;color:#8ad;margin-top:6px;cursor:pointer}',
+      '.l-filter{display:flex;gap:6px;align-items:center;margin-bottom:8px;flex-wrap:wrap}',
+      '.l-filter-date{flex:0 0 110px;padding:6px 8px;border:1px solid #444;border-radius:6px;background:#222236;color:#eee;font-size:12px;box-sizing:border-box}',
+      '.l-filter-sep{color:#9aa;font-size:12px}',
+      '.l-filter-btn{flex:1;min-width:44px;padding:6px 4px;border:1px solid #444;border-radius:6px;background:#222236;color:#9aa;font-size:12px;cursor:pointer;text-align:center}',
+      '.l-filter-btn.on{color:#5ad676;border-color:#3a5}',
+      '.l-month-row{display:flex;gap:8px;align-items:center;padding:10px;border:1px solid #333;border-radius:8px;margin:6px 0;background:#111827;font-size:12px;cursor:pointer}',
+      '.l-month-row .k{flex:0 0 70px;color:#cde;font-weight:600}',
+      '.l-month-row span{flex:1}',
       '.l-submit{width:100%;padding:11px;border:none;border-radius:6px;background:#3a5;color:#fff;font-size:15px;font-weight:600}',
       '.l-submit:disabled{background:#455}',
       '.l-msg{font-size:12px;margin-top:8px;min-height:16px}',
@@ -142,18 +154,77 @@ if (typeof document !== 'undefined') {
       '<div class="l-hero">'
       + '<div class="l-hero-label">本月可用余额</div>'
       + '<div class="l-hero-amount" id="lHero">—</div>'
+      + '<div class="l-hero-sub" id="lPrevMonth">上月可用余额：—</div>'
       + '</div>'
       + '<div class="l-stats" id="lStats"></div>'
       + '<div class="l-inst-label">🔵 分期还款详情</div>'
       + '<div class="l-inst-summary" id="lInstSummary"></div>'
-      + '<div class="l-section-title">📋 全部记录</div>'
+      + '<div class="l-section-title" id="lRecentTitle">📋 全部记录</div>'
+      + '<div class="l-filter" id="lFilter">'
+      + '<input type="date" class="l-filter-date" id="lFrom">'
+      + '<span class="l-filter-sep">—</span>'
+      + '<input type="date" class="l-filter-date" id="lTo">'
+      + '<button class="l-filter-btn" data-range="cur">本月</button>'
+      + '<button class="l-filter-btn" data-range="prev">上月</button>'
+      + '<button class="l-filter-btn" data-range="3m">近3月</button>'
+      + '<button class="l-filter-btn" data-range="all">全部</button>'
+      + '</div>'
       + '<div id="lRecent"><div class="l-empty">加载中…</div></div>'
       + '<button class="l-add-btn" id="lAddBtn">✏️ 记一笔</button>'
       + '<div class="l-form" id="lForm" hidden></div>';
 
     document.getElementById('lAddBtn').addEventListener('click', toggleForm);
+    // 日期筛选
+    var fromEl = document.getElementById('lFrom');
+    var toEl = document.getElementById('lTo');
+    fromEl.addEventListener('change', function() { _filterFrom = fromEl.value || null; _monthDrill = null; loadRecent(); });
+    toEl.addEventListener('change', function() { _filterTo = toEl.value || null; _monthDrill = null; loadRecent(); });
+    var rangeBtns = document.querySelectorAll('#lFilter .l-filter-btn');
+    for (var rb = 0; rb < rangeBtns.length; rb++) {
+      rangeBtns[rb].addEventListener('click', function() {
+        applyRange(this.getAttribute('data-range'));
+        for (var x = 0; x < rangeBtns.length; x++) rangeBtns[x].classList.remove('on');
+        this.classList.add('on');
+        loadRecent();
+      });
+    }
+    // 上月可用余额 → 历史月份弹窗
+    document.getElementById('lPrevMonth').addEventListener('click', function() {
+      if (_summaryData && _summaryData.monthly) showMonthHistory(_summaryData.monthly);
+    });
     loadResults();
     loadRecent();
+  }
+
+  // 日期范围快捷按钮：本月/上月/近3月/全部
+  function applyRange(range) {
+    var now = new Date();
+    var y = now.getFullYear();
+    var m = now.getMonth();
+    var fromEl = document.getElementById('lFrom');
+    var toEl = document.getElementById('lTo');
+    var pad = function(n) { return String(n).padStart(2, '0'); };
+    var toStr = function(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
+    if (range === 'cur') {
+      _filterFrom = y + '-' + pad(m + 1) + '-01';
+      _filterTo = toStr(now);
+    } else if (range === 'prev') {
+      var last = new Date(y, m, 0); // 上月最后一天
+      var first = new Date(y, m - 1, 1);
+      _filterFrom = toStr(first);
+      _filterTo = toStr(last);
+    } else if (range === '3m') {
+      var three = new Date(y, m - 2, 1);
+      _filterFrom = toStr(three);
+      _filterTo = toStr(now);
+    } else {
+      _filterFrom = null;
+      _filterTo = null;
+    }
+    _monthDrill = null;
+    fromEl.value = _filterFrom || '';
+    toEl.value = _filterTo || '';
+    document.getElementById('lRecentTitle').textContent = '📋 全部记录';
   }
 
   // ── 展开/收起表单 ──
@@ -574,6 +645,17 @@ if (typeof document !== 'undefined') {
         statCell('收入', c.income || 0, 'l-income')
         + statCell('支出', c.expense || 0, 'l-expense');
     }
+    // 上月可用余额（monthly 倒数第二行）
+    var prevEl = document.getElementById('lPrevMonth');
+    if (prevEl) {
+      var monthly = j.monthly || [];
+      var prev = monthly.length >= 2 ? monthly[monthly.length - 2] : null;
+      if (prev) {
+        prevEl.textContent = '上月可用余额：' + formatAmount(prev.available || 0) + ' ▾';
+      } else {
+        prevEl.textContent = '上月可用余额：—';
+      }
+    }
     // 分期还款详情
     var instSum = document.getElementById('lInstSummary');
     if (instSum) {
@@ -609,11 +691,58 @@ if (typeof document !== 'undefined') {
       + formatAmount(val) + '</span></div>';
   }
 
+  // ── 历史月份弹窗：月份/收入/支出/可用余额，点某月下钻该月记录 ──
+  function showMonthHistory(monthly) {
+    var mask = document.createElement('div');
+    mask.className = 'l-mask';
+    mask.innerHTML = '<div class="l-detail">'
+      + '<div class="l-detail-head"><span class="l-detail-title">📅 历史月份</span><button class="l-detail-x" id="lMonthX">✕</button></div>'
+      + '<div id="lMonthList"></div>'
+      + '</div>';
+    document.body.appendChild(mask);
+    document.getElementById('lMonthX').addEventListener('click', function() { mask.remove(); });
+    mask.addEventListener('click', function(e) { if (e.target === mask) mask.remove(); });
+
+    var rows = monthly.slice().reverse().map(function(row) {
+      var pos = (row.available || 0) >= 0;
+      return '<div class="l-month-row" data-month="' + row.month + '">'
+        + '<span class="k">' + row.month + '</span>'
+        + '<span>收 ' + formatAmount(row.income || 0) + '</span>'
+        + '<span>支 ' + formatAmount(row.expense || 0) + '</span>'
+        + '<span style="text-align:right;color:' + (pos ? '#5ad676' : '#e85555') + '">' + formatAmount(row.available || 0) + '</span>'
+        + '</div>';
+    }).join('');
+    var listEl = document.getElementById('lMonthList');
+    listEl.innerHTML = rows || '<div class="l-empty">暂无月份数据</div>';
+
+    // 点某月 → 下钻
+    var rowsEl = listEl.querySelectorAll('.l-month-row');
+    for (var i = 0; i < rowsEl.length; i++) {
+      rowsEl[i].addEventListener('click', function() {
+        var month = this.getAttribute('data-month');
+        _monthDrill = month;
+        _filterFrom = null;
+        _filterTo = null;
+        var fromEl = document.getElementById('lFrom');
+        var toEl = document.getElementById('lTo');
+        if (fromEl) fromEl.value = '';
+        if (toEl) toEl.value = '';
+        var title = document.getElementById('lRecentTitle');
+        if (title) title.textContent = '📋 ' + month + ' 记录';
+        // 关闭历史月份弹窗
+        mask.remove();
+        loadRecent();
+      });
+    }
+  }
+
   // ── 加载全部记录 ──
   function loadRecent() {
     var el = document.getElementById('lRecent');
     if (!el) return;
-    fetch(lUrl() + '/ledger/records', { headers: lHdr() })
+    var url = lUrl() + '/ledger/records';
+    if (_monthDrill) url += '?month=' + encodeURIComponent(_monthDrill);
+    fetch(url, { headers: lHdr() })
       .then(function(r) { return r.json(); })
       .then(function(records) { renderRecent(records, el); })
       .catch(function() { el.innerHTML = '<div class="l-empty">无法加载记录</div>'; });
@@ -625,7 +754,23 @@ if (typeof document !== 'undefined') {
       return;
     }
     records.sort(function(a, b) { return (b.date || '').localeCompare(a.date || ''); });
-    el.innerHTML = records.map(function(r) { return cardHtml(r); }).join('');
+    // 日期筛选（下钻模式不过滤，服务端已按 month 过滤）
+    var shown;
+    if (_monthDrill) {
+      shown = records;
+    } else {
+      shown = records.filter(function(r) {
+        var d = r.date || '';
+        if (_filterFrom && d < _filterFrom) return false;
+        if (_filterTo && d > _filterTo) return false;
+        return true;
+      });
+    }
+    if (!shown.length) {
+      el.innerHTML = '<div class="l-empty">该范围内没有记录</div>';
+      return;
+    }
+    el.innerHTML = shown.map(function(r) { return cardHtml(r); }).join('');
     // 卡片点击 → 详情页；编辑/删除按钮不触发详情
     var cards = el.querySelectorAll('.l-card');
     for (var c = 0; c < cards.length; c++) {
