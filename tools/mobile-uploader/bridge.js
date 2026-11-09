@@ -404,6 +404,8 @@ function startServer(cfg){
   const maxRaw = cfg.maxRaw || MAX_RAW;
   const SITES = buildSites(cfg);
   const defaultSiteKey = cfg.defaultSite || Object.keys(SITES)[0];
+  // ai-assistant 远程桥端口（测试可用 ASSISTANT_BRIDGE_PORT 或 cfg.assistantBridgePort 覆盖）
+  const assistantBridgePort = Number(process.env.ASSISTANT_BRIDGE_PORT || cfg.assistantBridgePort || 8392);
   // 条件加载记账引擎（缺失不影响照片上传功能）
   let ledgerEngine = null;
   if (cfg.ledgerEnginePath) {
@@ -573,6 +575,27 @@ function startServer(cfg){
         }
       } catch {}
       json(res, 404, { error: "no thumb" });
+      return;
+    }
+
+    // GET /assistant/* — 代理到 ai-assistant 远程桥。白名单路由，双向 token。
+    const ASSISTANT_ROUTES = new Set(["/health", "/today", "/ask", "/control", "/listen", "/reminders", "/results"]);
+    if (req.url.split("?")[0].startsWith("/assistant")) {
+      if (!authed) { return deny(401, "unauthorized"); }
+      const sub = decodeFlex(req.url.split("?")[0].replace(/^\/assistant/, "") || "/", "/");
+      const subPath = sub.split("?")[0];
+      if (!ASSISTANT_ROUTES.has(subPath)) { return deny(400, "unknown assistant route: " + subPath); }
+      const target = `http://127.0.0.1:${assistantBridgePort}${sub}`;
+      const headers = {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": req.headers["content-type"] || "application/json",
+      };
+      const proxyReq = http.request(target, { method: req.method, headers }, (proxyRes) => {
+        res.writeHead(proxyRes.statusCode || 502, { "Content-Type": "application/json; charset=utf-8" });
+        proxyRes.pipe(res);
+      });
+      proxyReq.on("error", (err) => json(res, 502, { error: `assistant bridge unreachable: ${err.message}` }));
+      req.pipe(proxyReq);
       return;
     }
 
