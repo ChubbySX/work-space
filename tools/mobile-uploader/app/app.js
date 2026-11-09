@@ -5,10 +5,8 @@ const $tok = document.getElementById("tok");
 const $file = document.getElementById("file");
 const $stage = document.getElementById("stage");
 const $hist = document.getElementById("hist");
-const $ledger = document.getElementById("ledger");
 const $tabUp = document.getElementById("tabUp");
 const $tabHist = document.getElementById("tabHist");
-const $tabLedger = document.getElementById("tabLedger");
 const $prefix = document.getElementById("prefix");
 const $nameAll = document.getElementById("nameAll");
 const $applyAll = document.getElementById("applyAll");
@@ -459,10 +457,8 @@ $allBtn.addEventListener("click", () => {
 function showTab(name) {
   $stage.hidden = name !== 'up';
   $hist.hidden = name !== 'hist';
-  $ledger.hidden = name !== 'ledger';
   $tabUp.classList.toggle("on", name === 'up');
   $tabHist.classList.toggle("on", name === 'hist');
-  $tabLedger.classList.toggle("on", name === 'ledger');
   // 非"上传"tab 时隐藏上传专属 UI（站点选择/配置/工具栏/指令区/文件选择器）
   var hideUpload = name !== 'up';
   ['.sitesel', '.cfg', '.toolbar', '.cmd', '.pick', '#autoSt'].forEach(function(sel) {
@@ -471,13 +467,11 @@ function showTab(name) {
   });
   // 标题随 tab 切换
   var h1 = document.querySelector('h1');
-  if (h1) h1.textContent = name === 'ledger' ? '💰 记账' : name === 'hist' ? '📜 上传历史' : '📷 上传到网站';
+  if (h1) h1.textContent = name === 'hist' ? '📜 上传历史' : '📷 上传到网站';
   if (name === 'hist') loadHist();
-  if (name === 'ledger' && window.initLedgerTab) initLedgerTab();
 }
 $tabUp.addEventListener("click", () => showTab('up'));
 $tabHist.addEventListener("click", () => showTab('hist'));
-$tabLedger.addEventListener("click", () => showTab('ledger'));
 function loadHist(){
   $hist.innerHTML = '<div class="empty">加载中…</div>';
   fetch(api() + "/history" + siteQsLead(), { headers: httphdr() })
