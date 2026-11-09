@@ -85,6 +85,139 @@ function lanIPs(){
 }
 function json(res, code, obj){ res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" }); res.end(JSON.stringify(obj)); }
 
+// ---- 媒体预览（App 上传历史缩略图 / 原文件播放） ----
+const MEDIA_IMG_RE = /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i;
+const MEDIA_VID_RE = /\.(mp4|m4v|mov|webm|avi|mkv|3gp)$/i;
+const MIME_BY_EXT = {
+  ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
+  ".gif": "image/gif", ".bmp": "image/bmp", ".heic": "image/heic", ".heif": "image/heif",
+  ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+  ".avi": "video/x-msvideo", ".mkv": "video/x-matroska", ".3gp": "video/3gpp"
+};
+function isFile(p){ try { return fs.statSync(p).isFile(); } catch { return false; } }
+
+// inbox 的 file 字段可能带上传根目录名（如 "待上传/xxx.jpg"），多路尝试且限定在上传目录内
+function resolveUploadFile(sc, file){
+  const rel = String(file || "").replace(/\\/g, "/");
+  if (!rel) return null;
+  const root = path.resolve(sc.uploadRoot);
+  const base = path.basename(root);
+  const cands = [];
+  if (rel.startsWith(base + "/")) cands.push(path.join(root, rel.slice(base.length + 1)));
+  cands.push(path.join(root, rel));
+  if (rel.includes("/")) cands.push(path.join(root, rel.split("/").slice(1).join("/")));
+  for (const c of cands){
+    const fp = path.resolve(c);
+    if (!fp.startsWith(root + path.sep)) continue;
+    if (isFile(fp)) return fp;
+  }
+  return null;
+}
+
+// 已归档到相册的原始文件（inbox.result.target 相对 albumsDir）
+function resolvePlaceMedia(sc, e){
+  const t = e && e.result && e.result.target;
+  if (!t) return null;
+  const fp = path.resolve(path.join(sc.siteRoot, sc.albumsDir, t));
+  return isFile(fp) ? fp : null;
+}
+
+function locateMedia(sc, id){
+  let e = null;
+  try { const r = readInbox(sc.uploadRoot); if (r.ok) e = r.arr.find(x => x && x.id === id) || null; } catch {}
+  if (!e) return null;
+  const nm = String(e.name || e.file || "");
+  const kind = MEDIA_IMG_RE.test(nm) ? "image" : (MEDIA_VID_RE.test(nm) ? "video" : null);
+  if (!kind) return null;
+  const file = resolveUploadFile(sc, e.file) || resolvePlaceMedia(sc, e);
+  if (!file) return null;
+  let thumb = null;
+  if (kind === "image"){
+    try {
+      const noExt = (s) => String(s).replace(/\.[^.]+$/, "");
+      const cands = [];
+      // ①thumbsDir + 原文件相对 siteRoot 的路径（去扩展名）
+      cands.push(noExt(path.relative(sc.siteRoot, file).split(path.sep).join("/")));
+      // ②thumbsDir + 相册内 target（如 daily/相册A/图 或 相册A/图）
+      const t = e.result && e.result.target;
+      if (t) cands.push(noExt(String(t).replace(/\\/g, "/")));
+      // ②b 真实布局：.thumbs/<albumsDir 名>/<相册>/<图>
+      if (t) cands.push(noExt(path.basename(sc.albumsDir) + "/" + String(t).replace(/\\/g, "/")));
+      // ③只有文件名
+      cands.push(noExt(path.basename(file)));
+      for (const c of cands){
+        const tp = path.resolve(path.join(sc.siteRoot, sc.thumbsDir, c + ".webp"));
+        if (isFile(tp)) { thumb = tp; break; }
+      }
+    } catch {}
+  }
+  return { entry: e, kind, file, thumb };
+}
+
+function ffmpegBin(){
+  if (process.env.FFMPEG_BIN) return process.env.FFMPEG_BIN;
+  try {
+    const toolsDir = path.resolve(__dirname, "..", "..", "tools", "ffmpeg");
+    for (const d of fs.readdirSync(toolsDir)){
+      const p = path.join(toolsDir, d, "bin", "ffmpeg.exe");
+      if (isFile(p)) return p;
+    }
+  } catch {}
+  return "ffmpeg";
+}
+
+// 视频首帧抽到 <thumbsDir>/.vthumb/<id>.jpg 并缓存
+function videoThumb(sc, id, file){
+  const dir = path.join(sc.siteRoot, sc.thumbsDir, ".vthumb");
+  const out = path.join(dir, safeName(id) + ".jpg");
+  if (isFile(out)) return out;
+  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+  try {
+    cp.execFileSync(ffmpegBin(), ["-ss", "0.5", "-i", file, "-frames:v", "1", "-vf", "scale='min(720,iw)':-2", "-q:v", "4", "-y", out],
+      { timeout: 20000, stdio: "ignore" });
+  } catch {}
+  return isFile(out) ? out : null;
+}
+
+// 图片兜底缩略图（webp 缺失时）：ffmpeg 压到 720 宽，缓存到 <thumbsDir>/.ithumb/<id>.jpg
+function imageThumb(sc, id, file){
+  const dir = path.join(sc.siteRoot, sc.thumbsDir, ".ithumb");
+  const out = path.join(dir, safeName(id) + ".jpg");
+  if (isFile(out)) return out;
+  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+  try {
+    cp.execFileSync(ffmpegBin(), ["-i", file, "-frames:v", "1", "-vf", "scale='min(720,iw)':-2", "-q:v", "5", "-y", out],
+      { timeout: 20000, stdio: "ignore" });
+  } catch {}
+  return isFile(out) ? out : null;
+}
+
+// 带 Range 的静态响应（视频拖动播放需要）
+function serveFileRange(req, res, fp){
+  let size = 0;
+  try { size = fs.statSync(fp).size; } catch { return json(res, 404, { error: "not found" }); }
+  const type = MIME_BY_EXT[path.extname(fp).toLowerCase()] || "application/octet-stream";
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || "").trim());
+  if (m && (m[1] !== "" || m[2] !== "")){
+    let start = m[1] === "" ? NaN : parseInt(m[1], 10);
+    let end = m[2] === "" ? NaN : parseInt(m[2], 10);
+    if (isNaN(start)) { start = Math.max(0, size - (end || 0)); end = size - 1; }
+    else if (isNaN(end)) end = size - 1;
+    if (start > end || start >= size){ res.writeHead(416, { "Content-Range": "bytes */" + size }); res.end(); return; }
+    end = Math.min(end, size - 1);
+    res.writeHead(206, {
+      "Content-Type": type, "Content-Range": "bytes " + start + "-" + end + "/" + size,
+      "Content-Length": end - start + 1, "Accept-Ranges": "bytes", "Cache-Control": "max-age=3600"
+    });
+    fs.createReadStream(fp, { start: start, end: end }).pipe(res);
+    return;
+  }
+  res.writeHead(200, {
+    "Content-Type": type, "Content-Length": size, "Accept-Ranges": "bytes", "Cache-Control": "max-age=3600"
+  });
+  fs.createReadStream(fp).pipe(res);
+}
+
 // ---- build multi-site config map (backward compatible with old single-site format) ----
 function buildSites(cfg){
   if (cfg.sites && typeof cfg.sites === "object") {
@@ -349,7 +482,10 @@ function startServer(cfg){
 
     const auth = req.headers["authorization"] || "";
     const tok = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-    const authed = tok === token && !!token;
+    // 也接受 ?t=<token>（系统播放器/浏览器无法加 Authorization 头时用）
+    let qtok = "";
+    try { qtok = new URL(req.url, "http://x").searchParams.get("t") || ""; } catch {}
+    const authed = (tok === token || qtok === token) && !!token;
     function deny(code, msg){ try { req.resume(); } catch {}; json(res, code, { error: msg }); return; }
     const url = () => { try { return new URL(req.url, "http://x"); } catch { return null; } };
     // URL 解码：先按 UTF-8（decodeURIComponent），失败再按 GBK（Windows 老客户端/curl 把中文按 GBK 编码成 %XX）
@@ -456,6 +592,40 @@ function startServer(cfg){
         }
       } catch {}
       json(res, 404, { error: "no image" });
+      return;
+    }
+
+    // GET /mediafile?id=<inboxId>&site=<key> — serve the original file (image/video), Range supported
+    if (req.method === "GET" && req.url.split("?")[0] === "/mediafile"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const u = url(); if (!u) return deny(400, "bad uri");
+      const id = decodeFlex(u.searchParams.get("id") || "", "");
+      if (!id){ json(res, 404, { error: "no id" }); return; }
+      const sc = resolveSite(req);
+      const hit = locateMedia(sc, id);
+      if (!hit){ json(res, 404, { error: "not found" }); return; }
+      serveFileRange(req, res, hit.file);
+      return;
+    }
+
+    // GET /mediathumb?id=<inboxId>&site=<key> — 历史缩略图（图片用 webp 缩略图或原图；视频抽首帧）
+    if (req.method === "GET" && req.url.split("?")[0] === "/mediathumb"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const u = url(); if (!u) return deny(400, "bad uri");
+      const id = decodeFlex(u.searchParams.get("id") || "", "");
+      if (!id){ json(res, 404, { error: "no id" }); return; }
+      const sc = resolveSite(req);
+      const hit = locateMedia(sc, id);
+      if (!hit){ json(res, 404, { error: "not found" }); return; }
+      if (hit.kind === "image"){
+        const src = hit.thumb || imageThumb(sc, id, hit.file) || hit.file;
+        serveFileRange(req, res, src);
+        return;
+      }
+      const vt = videoThumb(sc, id, hit.file);
+      if (!vt){ json(res, 404, { error: "no video frame" }); return; }
+      res.writeHead(200, { "Content-Type": "image/jpeg", "Cache-Control": "max-age=86400" });
+      fs.createReadStream(vt).pipe(res);
       return;
     }
 

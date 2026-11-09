@@ -32,3 +32,7 @@ data.json
 # 桥接本地配置（含 token，不上线）
 tools/mobile-uploader/_bridge_config.json
 .env
+
+# 桥接运行时生成的缩略图缓存
+content/.thumbs/.ithumb/
+content/.thumbs/.vthumb/
