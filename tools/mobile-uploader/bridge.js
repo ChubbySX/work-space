@@ -406,6 +406,8 @@ function startServer(cfg){
   const defaultSiteKey = cfg.defaultSite || Object.keys(SITES)[0];
   // ai-assistant 远程桥端口（测试可用 ASSISTANT_BRIDGE_PORT 或 cfg.assistantBridgePort 覆盖）
   const assistantBridgePort = Number(process.env.ASSISTANT_BRIDGE_PORT || cfg.assistantBridgePort || 8392);
+  // 服务遥控桥端口（启动器 remote-bridge.js；测试可 REMOTE_BRIDGE_PORT 或 cfg.remoteBridgePort 覆盖）
+  const remoteBridgePort = Number(process.env.REMOTE_BRIDGE_PORT || cfg.remoteBridgePort || 8393);
   // 条件加载记账引擎（缺失不影响照片上传功能）
   let ledgerEngine = null;
   if (cfg.ledgerEnginePath) {
@@ -579,7 +581,7 @@ function startServer(cfg){
     }
 
     // GET /assistant/* — 代理到 ai-assistant 远程桥。白名单路由，双向 token。
-    const ASSISTANT_ROUTES = new Set(["/health", "/today", "/ask", "/control", "/listen", "/reminders", "/results"]);
+    const ASSISTANT_ROUTES = new Set(["/health", "/today", "/ask", "/control", "/listen", "/reminders", "/results", "/chat-export"]);
     if (req.url.split("?")[0].startsWith("/assistant")) {
       if (!authed) { return deny(401, "unauthorized"); }
       const sub = decodeFlex(req.url.split("?")[0].replace(/^\/assistant/, "") || "/", "/");
@@ -595,6 +597,30 @@ function startServer(cfg){
         proxyRes.pipe(res);
       });
       proxyReq.on("error", (err) => json(res, 502, { error: `assistant bridge unreachable: ${err.message}` }));
+      req.pipe(proxyReq);
+      return;
+    }
+
+    // /remote/* — 代理到启动器服务遥控桥。白名单路由，双向 token。
+    const REMOTE_ROUTES = new Set(["/health", "/services", "/services/start", "/services/stop", "/services/log", "/services/task"]);
+    if (req.url.split("?")[0].startsWith("/remote")) {
+      if (!authed) { return deny(401, "unauthorized"); }
+      // /remote/services/:key/(start|stop|log|task) → 前缀命中 /remote + 段校验
+      const u0 = req.url.split("?")[0];
+      const rm = u0.match(/^\/remote\/services\/[^/]+\/(start|stop|log|task)$/);
+      const simple = u0 === "/remote/health" || u0 === "/remote/services";
+      if (!simple && !rm) { return deny(400, "unknown remote route: " + u0); }
+      const sub = u0.replace(/^\/remote/, "") || "/";
+      const target = `http://127.0.0.1:${remoteBridgePort}${sub}`;
+      const headers = {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": req.headers["content-type"] || "application/json",
+      };
+      const proxyReq = http.request(target, { method: req.method, headers }, (proxyRes) => {
+        res.writeHead(proxyRes.statusCode || 502, { "Content-Type": "application/json; charset=utf-8" });
+        proxyRes.pipe(res);
+      });
+      proxyReq.on("error", (err) => json(res, 502, { error: `remote bridge unreachable: ${err.message}` }));
       req.pipe(proxyReq);
       return;
     }
