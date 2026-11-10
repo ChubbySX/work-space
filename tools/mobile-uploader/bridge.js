@@ -872,6 +872,40 @@ function startServer(cfg){
         .catch(e => json(res, 500, { error: String(e) }));
       return;
     }
+    // POST /crashlog — 接收 App 崩溃日志（base64 单文件），写入独立目录（cfg.crashLogDir
+    // 或 默认 启动器/data/crashlogs/），不进相册待上传队列，不 appendInbox
+    if (req.method === "POST" && req.url.split("?")[0] === "/crashlog"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const CRASH_MAX = 2 * 1024 * 1024; // crash log base64 上限 2MB
+      let body = "", tooBig = false;
+      req.on("data", c => {
+        if (tooBig) return;
+        body += c;
+        if (body.length > CRASH_MAX + 1024){
+          tooBig = true;
+          res.writeHead(413, { "Content-Type": "application/json" }); res.end('{"error":"too large"}');
+          body = "";
+        }
+      });
+      req.on("end", () => {
+        if (tooBig) return;
+        let j;
+        try { j = JSON.parse(body); } catch { return deny(400, "bad json"); }
+        if (!j || typeof j.data !== "string" || !j.data){ return deny(400, "missing data"); }
+        if (j.data.length > CRASH_MAX){ return deny(413, "too large"); }
+        const crashDir = cfg.crashLogDir || path.resolve(__dirname, "../../../启动器/data/crashlogs");
+        try { fs.mkdirSync(crashDir, { recursive: true }); } catch {}
+        const id = tsId() + "_" + crypto.randomBytes(3).toString("hex");
+        const fname = `crash-${id}_${safeName(j.name || "crash.log")}`;
+        try {
+          const buf = Buffer.from(j.data, "base64");
+          fs.writeFileSync(path.join(crashDir, fname), buf);
+          json(res, 200, { ok: true, file: fname, bytes: buf.length });
+        } catch (e){ json(res, 500, { error: String(e) }); }
+      });
+      return;
+    }
+
     if (req.method === "POST" && req.url.split("?")[0] === "/upload"){
       if (!authed){ return deny(401, "unauthorized"); }
       let body = "", tooBig = false;
