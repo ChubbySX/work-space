@@ -587,7 +587,10 @@ function startServer(cfg){
       const sub = decodeFlex(req.url.split("?")[0].replace(/^\/assistant/, "") || "/", "/");
       const subPath = sub.split("?")[0];
       if (!ASSISTANT_ROUTES.has(subPath)) { return deny(400, "unknown assistant route: " + subPath); }
-      const target = `http://127.0.0.1:${assistantBridgePort}${sub}`;
+      // query string 要原样透传（/results?since=、/reminders?since= 都是增量拉取的关键参数）
+      const qIdx = req.url.indexOf("?");
+      const qs = qIdx >= 0 ? req.url.slice(qIdx) : "";
+      const target = `http://127.0.0.1:${assistantBridgePort}${sub}${qs}`;
       const headers = {
         Authorization: `Bearer ${token}`,
         "Content-Type": req.headers["content-type"] || "application/json",
