@@ -581,7 +581,7 @@ function startServer(cfg){
     }
 
     // GET /assistant/* — 代理到 ai-assistant 远程桥。白名单路由，双向 token。
-    const ASSISTANT_ROUTES = new Set(["/health", "/today", "/ask", "/control", "/listen", "/reminders", "/results", "/chat-export", "/history"]);
+    const ASSISTANT_ROUTES = new Set(["/health", "/today", "/ask", "/control", "/listen", "/reminders", "/results", "/chat-export", "/history", "/wallet", "/wallet/transfer", "/wallet/hongbao", "/wallet/hongbao/action", "/wallet/spend"]);
     if (req.url.split("?")[0].startsWith("/assistant")) {
       if (!authed) { return deny(401, "unauthorized"); }
       const sub = decodeFlex(req.url.split("?")[0].replace(/^\/assistant/, "") || "/", "/");
