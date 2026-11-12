@@ -581,7 +581,7 @@ function startServer(cfg){
     }
 
     // GET /assistant/* — 代理到 ai-assistant 远程桥。白名单路由，双向 token。
-    const ASSISTANT_ROUTES = new Set(["/health", "/today", "/ask", "/control", "/listen", "/reminders", "/results", "/chat-export", "/history", "/wallet", "/wallet/transfer", "/wallet/hongbao", "/wallet/hongbao/action", "/wallet/spend"]);
+    const ASSISTANT_ROUTES = new Set(["/health", "/today", "/ask", "/control", "/listen", "/reminders", "/results", "/chat-export", "/history", "/wallet", "/wallet/transfer", "/wallet/hongbao", "/wallet/hongbao/action", "/wallet/spend", "/tts", "/voice"]);
     if (req.url.split("?")[0].startsWith("/assistant")) {
       if (!authed) { return deny(401, "unauthorized"); }
       const sub = decodeFlex(req.url.split("?")[0].replace(/^\/assistant/, "") || "/", "/");
@@ -596,7 +596,9 @@ function startServer(cfg){
         "Content-Type": req.headers["content-type"] || "application/json",
       };
       const proxyReq = http.request(target, { method: req.method, headers }, (proxyRes) => {
-        res.writeHead(proxyRes.statusCode || 502, { "Content-Type": "application/json; charset=utf-8" });
+        // v1.7.2：透传上游 Content-Type（/voice 返回 audio/mpeg，其它是 json）
+        const ctype = proxyRes.headers["content-type"] || "application/json; charset=utf-8";
+        res.writeHead(proxyRes.statusCode || 502, { "Content-Type": ctype });
         proxyRes.pipe(res);
       });
       proxyReq.on("error", (err) => json(res, 502, { error: `assistant bridge unreachable: ${err.message}` }));
