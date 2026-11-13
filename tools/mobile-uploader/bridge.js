@@ -452,14 +452,31 @@ function startServer(cfg){
         const fin = lines[lines.length - 1] || "";
         const okLine = /^PUBLISH_OK /.test(fin), failLine = /^PUBLISH_FAIL /.test(fin);
         const ver = (fin.match(/version=([\d.]+)/) || [])[1] || null;
+        const ok = code === 0 && okLine;
         publishReport = {
           ts: Date.now(),
-          ok: code === 0 && okLine,
+          ok,
           code,
           version: ver,
           msg: failLine ? fin.replace(/^PUBLISH_FAIL ?/, "") : (okLine ? fin : out.trim().split(/\r?\n/).slice(-3).join(" | ")),
           tail: out.slice(-1200) || (srcTail || "")
         };
+        // v1.8.3: 发布成功 → 该站所有已处理条目打 publishedAt（「已上传网站」标记）
+        if (ok) {
+          try {
+            const sc = Object.values(SITES).find((s) => s.siteRoot === repo);
+            if (sc && sc.uploadRoot) {
+              const r0 = readInbox(sc.uploadRoot);
+              if (r0.ok && Array.isArray(r0.arr)) {
+                let changed = false;
+                for (const it of r0.arr) {
+                  if (it && it.status === "processed" && !it.publishedAt) { it.publishedAt = Date.now(); changed = true; }
+                }
+                if (changed) writeInbox(sc.uploadRoot, r0.arr);
+              }
+            }
+          } catch (e) { /* 打标失败不影响发布报告 */ }
+        }
       });
       s.unref();
     } catch (e) {
@@ -692,7 +709,8 @@ function startServer(cfg){
       const items = r.arr.slice().reverse().map(e => {
         let size = null;
         try { const s = fs.statSync(path.join(sc.uploadRoot, e.file)); if (s.isFile()) size = s.size; } catch {}
-        return { id: e.id, name: e.name || e.file, tag: e.tag, status: e.status, ts: e.ts, size, site: e.site || sc.key };
+        return { id: e.id, name: e.name || e.file, tag: e.tag, status: e.status, ts: e.ts, size, site: e.site || sc.key,
+                 processedAt: e.processedAt || null, published: !!(e.publishedAt) };
       });
       json(res, 200, { items });
       return;
