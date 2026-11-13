@@ -199,6 +199,7 @@ function main() {
       fs.renameSync(srcPath, path.join(ARCHIVE, arcName));
 
       it.status = "processed"; it.file = "已处理/" + arcName;
+      it.processedAt = Date.now();
       it.result = { target: (target.album || (target.kind === "daily" ? tag : target.kind)) + "/" + baseOf(fn) + ext };
       out.placed.push({ name: it.name || it.origName || it.file, target: it.result.target, cover: !!it.cover });
     } catch (e) {
