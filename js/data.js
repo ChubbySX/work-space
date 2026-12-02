@@ -599,6 +599,10 @@ window.SITE_DATA = {
   ],
   "changelog": [
     {
+      "date": "2026-12-02 22:52",
+      "summary": "1.调整了 网页结构（index.html +1 -1）；站点数据（data.js +5 -5）"
+    },
+    {
       "date": "2026-12-02 18:42",
       "summary": "1.新增日常照：意味着已经离开了.jpg、意味着已经离开了.txt、意味着马上就要见面啦.jpg、意味着马上就要见面啦.txt 等11张；2.调整了 网页结构（index.html +1 -1）；站点数据（data.js +12 -2）"
     },
@@ -613,10 +617,6 @@ window.SITE_DATA = {
     {
       "date": "2026-11-04 16:46",
       "summary": "1.更新项目：托盘收纳盒.json、数据库运用于离子注入机器的实例.json；2.调整了 网页样式（style.css +25 -0）：新增 .project-body、.project-card-inner；网页结构（index.html +3 -3）；站点数据（data.js +13 -2）；页面交互逻辑（main.js +6 -2）；工具脚本（auto-publish.js +23 -10）；工具脚本（bridge.js +21 -3）：新增 decodeFlex()；工具脚本（启动桥接.bat +6 -32）"
-    },
-    {
-      "date": "2026-10-30 18:05",
-      "summary": "1.内容更新"
     }
   ],
   "mapMarkers": [
@@ -691,5 +691,5 @@ window.SITE_DATA = {
       ]
     }
   ],
-  "version": "1.23.0.184"
+  "version": "1.24.0.184"
 };
