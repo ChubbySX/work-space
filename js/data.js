@@ -589,6 +589,10 @@ window.SITE_DATA = {
   ],
   "changelog": [
     {
+      "date": "2026-12-02 15:52",
+      "summary": "1.新增了 工具脚本（test-bridge-debug.js +276 -0）：新增 .statusCode、.code、.id、.length、.status"
+    },
+    {
       "date": "2026-12-02 15:50",
       "summary": "1.新增日常照：8688_0_1_2319467.jpg、8688_0_1_2319467.txt、potato chips万岁!.jpg、potato chips万岁!.txt 等12张；2.更新项目：Double Space.json、数据库运用于离子注入机器的实例.json、本地对话服务终端.json；3.调整了 个人资料（profile.json +2 -1）；网页结构（index.html +1 -1）；站点数据（data.js +67 -14）；工具脚本（bridge-ledger.test.js +2 -1）；工具脚本（bridge.js +32 -3）；工具脚本（test-bridge.js +4 -1）；4.新增了 工具脚本（bridge-download.test.js +120 -0）：新增 .tmp、.status、.H、.length、makeCfg()"
     },
@@ -603,10 +607,6 @@ window.SITE_DATA = {
     {
       "date": "2026-10-30 17:59",
       "summary": "1.新增日常照：e2e发布自测.jpg、e2e发布自测.txt、宏伟的图书馆，只在幼时的我梦里出现过.txt、最爱晴天的校园，这是我的一生吗？.txt 等5张；2.调整了 网页结构（index.html +1 -1）；站点数据（data.js +5 -3）"
-    },
-    {
-      "date": "2026-10-30 00:32",
-      "summary": "1.新增日常照：宏伟的图书馆，只在幼时的我梦里出现过.jpg、宏伟的图书馆，只在幼时的我梦里出现过.txt、最爱晴天的校园，这是我的一生吗？.jpg、最爱晴天的校园，这是我的一生吗？.txt 等6张；2.调整了 网页结构（index.html +1 -1）；站点数据（data.js +8 -2）；工具脚本（app.js +46 -8）：移除 .name；工具脚本（bridge.js +3 -2）"
     }
   ],
   "mapMarkers": [
@@ -681,5 +681,5 @@ window.SITE_DATA = {
       ]
     }
   ],
-  "version": "1.20.0.182"
+  "version": "1.21.0.182"
 };

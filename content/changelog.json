@@ -1,5 +1,9 @@
 [
   {
+    "date": "2026-12-02 15:52",
+    "summary": "1.新增了 工具脚本（test-bridge-debug.js +276 -0）：新增 .statusCode、.code、.id、.length、.status"
+  },
+  {
     "date": "2026-12-02 15:50",
     "summary": "1.新增日常照：8688_0_1_2319467.jpg、8688_0_1_2319467.txt、potato chips万岁!.jpg、potato chips万岁!.txt 等12张；2.更新项目：Double Space.json、数据库运用于离子注入机器的实例.json、本地对话服务终端.json；3.调整了 个人资料（profile.json +2 -1）；网页结构（index.html +1 -1）；站点数据（data.js +67 -14）；工具脚本（bridge-ledger.test.js +2 -1）；工具脚本（bridge.js +32 -3）；工具脚本（test-bridge.js +4 -1）；4.新增了 工具脚本（bridge-download.test.js +120 -0）：新增 .tmp、.status、.H、.length、makeCfg()"
   },
