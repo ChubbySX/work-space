@@ -109,9 +109,14 @@ window.SITE_DATA = {
         "attraction": 3
       },
       {
-        "text": "再搭建一个网站，用于介绍我的女朋友",
+        "text": "用Agent给我的私人电脑，增加个性化的功能",
+        "importance": 2,
+        "attraction": 5
+      },
+      {
+        "text": "搭建全屋联网智能，做到家居自动化部署",
         "importance": 4,
-        "attraction": 4
+        "attraction": 5
       }
     ],
     "friends": []
@@ -212,6 +217,20 @@ window.SITE_DATA = {
     {
       "type": "album",
       "files": [
+        "content/daily/工具是人类手臂的拓展!/8688_0_1_2319467.jpg"
+      ],
+      "descs": [
+        "8688_0_1_2319467"
+      ],
+      "thumb": "content/.thumbs/daily/工具是人类手臂的拓展!/8688_0_1_2319467.webp",
+      "title": "工具是人类手臂的拓展!",
+      "date": "",
+      "desc": "",
+      "size": "1 张"
+    },
+    {
+      "type": "album",
+      "files": [
         "content/daily/我们都是“成功学长”/回去当“成功学长”传授经验.jpg",
         "content/daily/我们都是“成功学长”/回母校，吃食堂.jpg",
         "content/daily/我们都是“成功学长”/好的大学不比高中生差，我们难以融入高中生群体.jpg",
@@ -290,31 +309,36 @@ window.SITE_DATA = {
     {
       "type": "album",
       "files": [
+        "content/daily/美食就是好吃的意思！/potato chips万岁!.jpg",
         "content/daily/美食就是好吃的意思！/兼职的美味杂货面.jpg",
         "content/daily/美食就是好吃的意思！/海鲜面！其实也就那样.jpg",
         "content/daily/美食就是好吃的意思！/漂亮饭.jpg",
+        "content/daily/美食就是好吃的意思！/糯米饭.jpg",
         "content/daily/美食就是好吃的意思！/蟹黄面.jpg",
         "content/daily/美食就是好吃的意思！/超级厚实的面包.jpg",
         "content/daily/美食就是好吃的意思！/青岛可是有不少好吃的.jpg"
       ],
       "descs": [
+        "potato chips万岁!",
         "兼职那家店的美味杂货面，料多到汤都快溢出来。",
         "传闻中的海鲜面端上来，尝了一口——其实也就那样，但来都来了。",
         "一份名副其实的漂亮饭，摆盘精致到舍不得下筷子。",
+        "糯米饭",
         "一碗满到溢出的蟹黄面，蟹香浓得化不开。",
         "厚实得能当枕头用的面包，一口咬下去全是扎实的面香。",
         "青岛街头觅食，好吃的比想象中多得多。"
       ],
-      "thumb": "content/.thumbs/daily/美食就是好吃的意思！/兼职的美味杂货面.webp",
+      "thumb": "content/.thumbs/daily/美食就是好吃的意思！/potato chips万岁!.webp",
       "title": "美食就是好吃的意思！",
       "date": "",
       "desc": "",
-      "size": "6 张"
+      "size": "8 张"
     },
     {
       "type": "album",
       "files": [
         "content/daily/青岛在青理/下雪了？.jpg",
+        "content/daily/青岛在青理/临冬的夜.jpg",
         "content/daily/青岛在青理/体测完，我宝分发零食给大家回血.jpg",
         "content/daily/青岛在青理/体测的操场.jpg",
         "content/daily/青岛在青理/冬天，小电车也会盖雪被.jpg",
@@ -332,10 +356,12 @@ window.SITE_DATA = {
         "content/daily/青岛在青理/狗学长们爱晒太阳.jpg",
         "content/daily/青岛在青理/礼贤广场，光辉和坦途.jpg",
         "content/daily/青岛在青理/窗外风景（我真的很喜欢在走廊的窗户上趴着仰望外面）.jpg",
-        "content/daily/青岛在青理/阴影与晚霞.jpg"
+        "content/daily/青岛在青理/阴影与晚霞.jpg",
+        "content/daily/青岛在青理/雨后天晴.jpg"
       ],
       "descs": [
         "第一场雪落下来，青岛的冬天正式打卡。",
+        "临冬的夜",
         "体测完累瘫在草坪上，还好同学们带了零食给大家回血。",
         "体测当天的操场，跑道上是跑不完的八百米。",
         "青岛的冬天，小电车都盖上了雪被子。",
@@ -353,13 +379,14 @@ window.SITE_DATA = {
         "校园里的狗学长们趴在草坪上晒太阳，安逸得让人羡慕。",
         "礼贤广场，光辉和坦途",
         "趴在走廊窗户上往外望，这是我每天最放松的几分钟。",
-        "阳光把影子拉得很长，晚霞在天边烧得正烈。"
+        "阳光把影子拉得很长，晚霞在天边烧得正烈。",
+        "雨后天晴"
       ],
       "thumb": "content/.thumbs/daily/青岛在青理/下雪了？.webp",
       "title": "青岛在青理",
       "date": "",
       "desc": "校园随手拍",
-      "size": "19 张"
+      "size": "21 张"
     }
   ],
   "works": [
@@ -475,6 +502,16 @@ window.SITE_DATA = {
       "learned": "对wargame硬件的深入理解"
     },
     {
+      "name": "Double Space",
+      "desc": "存储我和女朋友拍摄的一些唯美的（抽象的）、值得纪念的（抽象的）、满满回忆的（抽象的）照片们，搭配一点点动人的背景音乐，记录双倍的时光。",
+      "goal": "在已经搭建好了个人网站的基础上，沿用曾经逻辑快速创建 Double Space 网站，但在风格上、功能上做出了一些开创式的设计",
+      "progress": 72,
+      "start": "2026-10-28",
+      "end": "",
+      "expected": "一个自己搭建的「情侣空间」，可以存储一些瞬时记忆",
+      "learned": "更牢固的爱情？"
+    },
+    {
       "name": "个人网站搭建",
       "desc": "从零搭建这个个人主页网站，借助Agent完成 HTML/CSS/JS，不依赖任何框架。包含作品展示、日常记录、背景音乐等功能。",
       "goal": "做一个好看、好用、能自动展示作品的个人主页",
@@ -502,8 +539,19 @@ window.SITE_DATA = {
       "status": "completed",
       "start": "2026-10-28",
       "end": "",
+      "url": "https://chubbysx.github.io/IMP-space/",
       "expected": "一个开创性的3D模型为主的网站（后续可能将这份经验推广到我每一个网站，当然这是设想）。",
       "learned": "当然是将数据库、网站、建模杂糅在一起的快乐。"
+    },
+    {
+      "name": "本地对话服务终端",
+      "desc": "现在的智能体对话和处理都依赖于API的线上接口，我秉持着自研或自适应修改的，才是最合适自己的观念，想在本地部署一个模型，来满足我的日常对话、应用调度的需求，同时为今后的智能物联、家居智能体的构想迈出第一步建设。",
+      "goal": "部署一个小模型，通过各方面调整，使其满足现有的对话交流功能，并为未来拓展留出空间",
+      "progress": 12,
+      "start": "2026-11-01",
+      "end": "",
+      "expected": "一个和贾维斯、星期五功能相似的智能管家",
+      "learned": "我需要更多的power！"
     },
     {
       "name": "水弹的魔法",
@@ -529,12 +577,25 @@ window.SITE_DATA = {
       "attraction": 3
     },
     {
-      "text": "再搭建一个网站，用于介绍我的女朋友",
+      "text": "用Agent给我的私人电脑，增加个性化的功能",
+      "importance": 2,
+      "attraction": 5
+    },
+    {
+      "text": "搭建全屋联网智能，做到家居自动化部署",
       "importance": 4,
-      "attraction": 4
+      "attraction": 5
     }
   ],
   "changelog": [
+    {
+      "date": "2026-12-02 15:50",
+      "summary": "1.新增日常照：8688_0_1_2319467.jpg、8688_0_1_2319467.txt、potato chips万岁!.jpg、potato chips万岁!.txt 等12张；2.更新项目：Double Space.json、数据库运用于离子注入机器的实例.json、本地对话服务终端.json；3.调整了 个人资料（profile.json +2 -1）；网页结构（index.html +1 -1）；站点数据（data.js +67 -14）；工具脚本（bridge-ledger.test.js +2 -1）；工具脚本（bridge.js +32 -3）；工具脚本（test-bridge.js +4 -1）；4.新增了 工具脚本（bridge-download.test.js +120 -0）：新增 .tmp、.status、.H、.length、makeCfg()"
+    },
+    {
+      "date": "2026-11-04 16:46",
+      "summary": "1.更新项目：托盘收纳盒.json、数据库运用于离子注入机器的实例.json；2.调整了 网页样式（style.css +25 -0）：新增 .project-body、.project-card-inner；网页结构（index.html +3 -3）；站点数据（data.js +13 -2）；页面交互逻辑（main.js +6 -2）；工具脚本（auto-publish.js +23 -10）；工具脚本（bridge.js +21 -3）：新增 decodeFlex()；工具脚本（启动桥接.bat +6 -32）"
+    },
     {
       "date": "2026-10-30 18:05",
       "summary": "1.内容更新"
@@ -546,14 +607,6 @@ window.SITE_DATA = {
     {
       "date": "2026-10-30 00:32",
       "summary": "1.新增日常照：宏伟的图书馆，只在幼时的我梦里出现过.jpg、宏伟的图书馆，只在幼时的我梦里出现过.txt、最爱晴天的校园，这是我的一生吗？.jpg、最爱晴天的校园，这是我的一生吗？.txt 等6张；2.调整了 网页结构（index.html +1 -1）；站点数据（data.js +8 -2）；工具脚本（app.js +46 -8）：移除 .name；工具脚本（bridge.js +3 -2）"
-    },
-    {
-      "date": "2026-10-29 08:48",
-      "summary": "1.新增日常照：上海.txt；2.更新项目：数据库运用于离子注入机器的实例.json；3.调整了 网页结构（index.html +1 -1）；站点数据（data.js +11 -1）"
-    },
-    {
-      "date": "2026-10-28 18:05",
-      "summary": "1.新增日常照：上海.txt、上海外滩.txt、云南的云.txt、云南的南.txt 等71张；2.调整了 网页样式（style.css +2 -2）；网页结构（index.html +4 -4）；站点数据（data.js +88 -1）；页面交互逻辑（main.js +38 -10）：新增 hideBubble()、photoName()、makeCard()；工具脚本（app.js +66 -18）：新增 .FIXED_TAGS、loadSites()，移除 .fixed；工具脚本（index.html +5 -1）：新增 .on；发布脚本（启动预览.bat +1 -0）；发布脚本（构建网站.bat +1 -0）"
     }
   ],
   "mapMarkers": [
@@ -628,5 +681,5 @@ window.SITE_DATA = {
       ]
     }
   ],
-  "version": "1.19.0.170"
+  "version": "1.20.0.182"
 };

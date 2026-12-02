@@ -92,7 +92,8 @@ const MIME_BY_EXT = {
   ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
   ".gif": "image/gif", ".bmp": "image/bmp", ".heic": "image/heic", ".heif": "image/heif",
   ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
-  ".avi": "video/x-msvideo", ".mkv": "video/x-matroska", ".3gp": "video/3gpp"
+  ".avi": "video/x-msvideo", ".mkv": "video/x-matroska", ".3gp": "video/3gpp",
+  ".apk": "application/vnd.android.package-archive"
 };
 function isFile(p){ try { return fs.statSync(p).isFile(); } catch { return false; } }
 
@@ -513,6 +514,14 @@ function startServer(cfg){
     function decodeFlex(s, fb){
       if (typeof s !== "string") return fb;
       try { return decodeURIComponent(s); } catch {}
+      // 百分号转义本身必须合法：%ZZ、末尾单个 %、%A 这类不是 GBK 编码，是真正的畸形 URI。
+      // 直接返回 fb 让调用方回 400——否则会被当成字面量拼进路径，最后只是 404，掩盖了客户端错误。
+      for (let i = 0; i < s.length; i++){
+        if (s[i] === "%"){
+          if (!/^[0-9A-Fa-f]{2}$/.test(s.slice(i + 1, i + 3))) return fb;
+          i += 2;
+        }
+      }
       try {
         const bytes = [];
         const re = /%[0-9A-Fa-f]{2}|./g;
@@ -598,7 +607,7 @@ function startServer(cfg){
     }
 
     // GET /assistant/* — 代理到 ai-assistant 远程桥。白名单路由，双向 token。
-    const ASSISTANT_ROUTES = new Set(["/health", "/today", "/ask", "/control", "/listen", "/reminders", "/results", "/chat-export", "/history", "/wallet", "/wallet/transfer", "/wallet/hongbao", "/wallet/hongbao/action", "/wallet/spend", "/tts", "/tts/status", "/voice"]);
+    const ASSISTANT_ROUTES = new Set(["/health", "/today", "/ask", "/control", "/listen", "/reminders", "/results", "/chat-export", "/history", "/wallet", "/wallet/transfer", "/wallet/hongbao", "/wallet/hongbao/action", "/wallet/spend", "/tts", "/tts/status", "/voice", "/llm-config"]);
     if (req.url.split("?")[0].startsWith("/assistant")) {
       if (!authed) { return deny(401, "unauthorized"); }
       const sub = decodeFlex(req.url.split("?")[0].replace(/^\/assistant/, "") || "/", "/");
@@ -1137,6 +1146,22 @@ function startServer(cfg){
       return;
     }
 
+    // GET /download/* — 上传器安装包与版本清单（v1.8.7 BUG-6）
+    // 必须走 serveFileRange 显式写 Content-Length：否则响应退化成 chunked，
+    // App 端 body.contentLength() = -1 → 进度回调永不触发，进度条一直停在 0。
+    // 同时支持 Range（断点/拖动）与 .apk 的正确 MIME。
+    if (req.method === "GET" && req.url.split("?")[0].startsWith("/download/")){
+      const u0 = req.url.split("?")[0];
+      let rel;
+      try { rel = decodeFlex(u0.slice("/download/".length), null); } catch { return deny(400, "bad uri"); }
+      if (!rel){ return deny(400, "bad uri"); }
+      const dlDir = path.join(__dirname, "app", "download");
+      const fp = path.resolve(dlDir, rel);
+      if (fp !== dlDir && !fp.startsWith(dlDir + path.sep)){ return deny(400, "bad path"); }
+      serveFileRange(req, res, fp);
+      return;
+    }
+
     if (req.method === "GET"){
       const appDir = path.join(__dirname, "app");
       const u0 = req.url.split("?")[0];
@@ -1151,8 +1176,12 @@ function startServer(cfg){
       if (isFile){
         const ext = path.extname(fp).toLowerCase();
         const types = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; charset=utf-8", ".css":"text/css; charset=utf-8", ".json":"application/json; charset=utf-8", ".png":"image/png", ".jpg":"image/jpeg", ".ico":"image/x-icon", ".webmanifest":"application/manifest+json; charset=utf-8" };
+        // v1.8.7（BUG-6）：显式写 Content-Length——createReadStream 直发会退化成 chunked，
+        // 客户端拿不到总长就没法算百分比（App 内更新进度条卡 0 的根因之一）
+        let size = 0;
+        try { size = fs.statSync(fp).size; } catch { return json(res, 404, { error: "not found" }); }
         // no-cache：手机浏览器很容易把旧 app.js 缓住，改了代码却看不到效果
-        res.writeHead(200, { "Content-Type": types[ext] || "application/octet-stream", "Cache-Control": "no-cache, must-revalidate" });
+        res.writeHead(200, { "Content-Type": types[ext] || "application/octet-stream", "Content-Length": size, "Cache-Control": "no-cache, must-revalidate" });
         fs.createReadStream(fp).pipe(res);
         return;
       }

@@ -65,7 +65,8 @@
   "wishlist": [
     { "text": "购买一台属于自己的3D打印机，并学会打印操作", "importance": 3, "attraction": 4 },
     { "text": "买一台运动相机（虽然但是，其实没什么大用）", "importance": 1, "attraction": 3 },
-    { "text": "再搭建一个网站，用于介绍我的女朋友", "importance": 4, "attraction": 4 }
+    { "text": "用Agent给我的私人电脑，增加个性化的功能", "importance": 2, "attraction": 5 },
+    { "text": "搭建全屋联网智能，做到家居自动化部署", "importance": 4, "attraction": 5 }
   ],
 
   "_说明_friends": "↓ 友情链接：每条 { name=名字, url=网址, desc=一句话描述, avatar=头像图片网址(可选) }",

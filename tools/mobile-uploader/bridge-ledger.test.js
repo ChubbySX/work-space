@@ -98,7 +98,8 @@ test('GET /ledger/results returns summarize', withTempData(async () => {
       headers: { 'Authorization': 'Bearer test-token', 'Content-Type': 'application/json' },
       body: JSON.stringify({ type: 'ledger', record: { type: 'income', date: '2026-11-03', amount: 5000 } })
     });
-    const r = await fetch(`http://127.0.0.1:${port}/ledger/results`, {
+    // asOf 显式传 2026-11：否则默认取「当前月」，跨月后 current 变成空月份，断言必挂
+    const r = await fetch(`http://127.0.0.1:${port}/ledger/results?asOf=2026-11-15`, {
       headers: { 'Authorization': 'Bearer test-token' }
     });
     assert.strictEqual(r.status, 200);

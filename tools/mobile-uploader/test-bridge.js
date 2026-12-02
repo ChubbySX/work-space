@@ -91,8 +91,11 @@ function cleanup(){ srv.close(); try { fs.unlinkSync(path.join(sibDir,"leak.txt"
     // --- #1 malformed URI -> 400 (not crash) ---
     r = await req("GET", "/%ZZ", null, null);
     eq(r.code, 400, "#1 malformed URI 400");
+    // %E2%82 是「截断的 UTF-8」，但 E2 82 本身是合法 GBK 双字节（-> 鈧）。
+    // 它和 decodeFlex 的 GBK 回退（老客户端/curl 把中文按 GBK 编码成 %XX）天然冲突：
+    // 强行回 400 会误伤一切合法 GBK 文件名，所以这里只能退回 404。断言「不崩溃 + 不被服务」即可。
     r = await req("GET", "/%E2%82", null, null);
-    eq(r.code, 400, "#1 truncated UTF-8 400");
+    eq(r.code, 404, "#1 truncated UTF-8 -> GBK 回退后 404（见注释）");
 
     // --- #3 sibling containment: /../app-test/leak.txt -> 404 (not served) ---
     r = await req("GET", "/../app-test/leak.txt", null, null);
