@@ -599,6 +599,10 @@ window.SITE_DATA = {
   ],
   "changelog": [
     {
+      "date": "2026-12-02 18:42",
+      "summary": "1.新增日常照：意味着已经离开了.jpg、意味着已经离开了.txt、意味着马上就要见面啦.jpg、意味着马上就要见面啦.txt 等11张；2.调整了 网页结构（index.html +1 -1）；站点数据（data.js +12 -2）"
+    },
+    {
       "date": "2026-12-02 15:52",
       "summary": "1.新增了 工具脚本（test-bridge-debug.js +276 -0）：新增 .statusCode、.code、.id、.length、.status"
     },
@@ -613,10 +617,6 @@ window.SITE_DATA = {
     {
       "date": "2026-10-30 18:05",
       "summary": "1.内容更新"
-    },
-    {
-      "date": "2026-10-30 17:59",
-      "summary": "1.新增日常照：e2e发布自测.jpg、e2e发布自测.txt、宏伟的图书馆，只在幼时的我梦里出现过.txt、最爱晴天的校园，这是我的一生吗？.txt 等5张；2.调整了 网页结构（index.html +1 -1）；站点数据（data.js +5 -3）"
     }
   ],
   "mapMarkers": [
@@ -691,5 +691,5 @@ window.SITE_DATA = {
       ]
     }
   ],
-  "version": "1.22.0.183"
+  "version": "1.23.0.184"
 };
