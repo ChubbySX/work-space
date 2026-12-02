@@ -1,1 +1,5 @@
 _bridge_config.json
+
+# 测试运行期产物（test-bridge.js 临时创建/删除，不该进库）
+app-test/
+test-bridge-debug.js

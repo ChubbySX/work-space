@@ -96,3 +96,69 @@
 - 修复: renderTestResult 改双形兼容 (JSONObject → optJSONArray("sites"); JSONArray → 直接用); 报错文案区分: r==null →「无法连接(检查 URL/桥接/网络)」, 有值但无 sites →「接口响应异常」; + import JSONObject。
 - 验证: assembleDebug BUILD SUCCESSFUL 2s; 新 APK 7,098,437 B 覆盖 tools/mobile-uploader/app/download/上传器.apk; 下载 URL HTTP 200 7098437B。
 - Ruling: 后端 /sites 返回 JSONObject 是既定契约 (与 /albums /history 一致包数组), App 端统一按「对象包数组」解析。
+
+## 2026-11-05 T1-T8: 记账集成进 App + 全端 Linear 风格改造 — COMPLETE
+### 审视与优化（T1/T2，记账工程）
+- [x] 审视报告: 记账/docs/superpowers/2026-11-04-app-integration-review.md — 确认 5 处设计正确（分期首期=购买次月/已还分期计入支出/store 三层保护/金额浮点容差/installmentFuture 去重）、4 处待修、3 处标注知情项
+- [x] T2 优化（全部带测试）:
+  - core.js validateRecord 补 `paidMonths.length > periods` → 拒绝「12 期勾 20 月」脏数据（测试用例 added，82→84 pass）
+  - core.js summarize 去冗余: current.installmentUnpaid 改为复用 monthlyBalances 的 instUnpaid（同函数语义等价，删重复扫描）
+  - bridge.js 新增 `POST /ledger/records`（authed + ledgerEngine.processRecord(j.record||j)，201/400/401 实测）——统一记账通道，网页新建不再走 /upload 语义
+  - 网页 ledger.js: 下月待还改用 j.asOf 口径派生（替代 new Date()）；cardHtml 分期进度条 `Math.min(100, pct)` clamp
+- [x] 记账测试 84/84 全绿（T2 后 82，本轮最终 84 —— 新增 paidMonths 用例 + 余数语义回归）
+### App 集成（T3-T5）
+- [x] ApiClient 补 patchJson/deleteJson（200-299 才 parse）；新 LedgerService.kt（results/records/create/update/delete + LedgerRecord/LedgerSummary 数据类，records 兼容 裸数组/records/items 三形）
+- [x] LedgerFragment.kt + fragment_ledger.xml（Linear 风格）：本月可用余额仪表盘 + 收入/支出卡片 + 分期摘要（本月/下月/剩余待还）+ 记一笔/编辑表单（4 类型 pill 切换、字段显隐、分期进度条、修改/删除）+ 状态消息
+- [x] MainActivity 第 5 tab：nav_ledger 居中（上传/历史/**记账**/发布/设置）+ ic_nav_ledger 图标（account_balance 账本）
+### Linear 风格改造（T6）
+- [x] colors.xml: dark_bg #222236→**#0a0a0b** / dark_panel→**#111113** / dark_card→**#161618**（近黑系），新增 accent_grad_start **#5E6AD2** + accent_grad_end **#8B5CF6**
+- [x] themes.xml: colorPrimary→accent_grad_start, colorSecondary→accent_grad_end
+- [x] nav_tint: 选中态→accent_grad_start（紫）
+- [x] 主 CTA 全换 bg_btn_gradient（#5e6ad2→#8b5cf6 45° 渐变圆角10, backgroundTint=@null）: 上传页「全部上传」/ 发布页「发布网站」「润色草稿」/ 设置页「保存并测试连接」/ 记账页「记一笔」「提交记录」
+- [x] input_bg.xml 改 Linear（#111113 + border-white/10 即 #1AFFFFFF + 圆角8）——与 bg_input_linear 同规格
+- [x] 记账页专属 drawable: bg_card_linear / bg_input_linear / bg_pill_linear / bg_pill_on_linear（半透明白边框、无阴影）
+### 构建交付（T7/T8）
+- [x] assembleDebug BUILD SUCCESSFUL 26s；APK **7,062,491 B** 覆盖 tools/mobile-uploader/app/download/上传器.apk；下载 URL HTTP 200 7062491B
+- Ruling: 无 app 命名空间的布局用 `android:backgroundTint="@null"` + `android:background=@drawable/gradient` 实现渐变 CTA（无需 xmlns:app）
+- Ruling: 记账页全类型继承网页版语义（income/expense/purchase/installment），数据类型映射后端 TYPE_META
+
+## 2026-11-05 App 版本管理 + 应用内更新 — COMPLETE
+### 需求（grill_confirm 已批准 m07933）
+- 给 App 增加版本号显示；实现应用内检查更新（启动自动检查 + 设置页手动「检查更新」）；发现新版本弹窗 → 应用内下载 APK → 系统安装器直接安装（不再手动点链接）
+
+### 桥接侧
+- [x] 新增 `tools/mobile-uploader/app/download/app-version.json`：{versionCode:2, versionName:"1.1.0", apk:"/download/上传器.apk", note, updated}；静态服务已有 .json charset，直接 200
+- [x] 验证：curl app-version.json HTTP 200 239B 内容正确；APK 下载 HTTP 200 7,028,691B
+
+### App 侧
+- [x] build.gradle.kts：versionCode 1→**2**，versionName "1.0"→**"1.1.0"**；buildFeatures 加 `buildConfig = true`（供 BuildConfig.VERSION_NAME/CODE）
+- [x] AndroidManifest 加 `REQUEST_INSTALL_PACKAGES` 权限（Android 8+ 应用内安装未知应用）；file_paths.xml 已有 `<cache-path path=".">` 覆盖 cacheDir，无需改
+- [x] 新 `UpdateManager.kt`：checkRemote()（GET /download/app-version.json 解析）/ hasUpdate()（versionCode 对比 BuildConfig）/ prompt()（AlertDialog「发现新版本」含新旧版本+更新说明）/ downloadAndInstall()（OkHttp 下载到 cacheDir/apk/ + FileProvider + ACTION_VIEW 系统安装器）
+- [x] ApiClient 加 `downloadToFile(path, dest, onProgress)`：流式 64KB 块写文件、0..100 进度回调、失败 null
+- [x] SettingsFragment：设置页底部版本区（分割线 + 「版本」标题 + versionText 显示 `v1.1.0 (2)` + 「检查更新」渐变按钮 + updateStatusText）；manualCheckUpdate()（未配置→提示；检查中→⏳；不可达→❌；无新版→✅ 已是最新；有新版→弹窗）；startDownload()（ProgressDialog 横向进度 → 下载 → 系统安装器）
+- [x] MainActivity：启动静默检查（isConfigured 才查，有新版弹窗，无则静默）+ startDownload()（同 SettingsFragment 逻辑，Activity 内 runOnUiThread 直接可用）
+- [x] 新增 `bump-version.ps1`（工程根）：读 build.gradle.kts versionCode/versionName → 默认 patch+1（-Minor/-Major 可升次/主版本）→ versionCode+1 → 写回 gradle + 同步 app-version.json（note/updated）
+
+### 验证（全部通过）
+- [x] 首轮编译 FAILED 3 错：①ApiClient `written` 声明在 outputStream().use 内部却在块外返回（作用域出界，提为外部 var）②SettingsFragment 用了 Activity 才有的 runOnUiThread（改 requireActivity().runOnUiThread）→ 重编译 **BUILD SUCCESSFUL 6s**（仅 ProgressDialog deprecation 警告，零新依赖约束下保留）
+- [x] aapt2 dump badging：versionCode='2' versionName='1.1.0' sdkVersion 26/targetSdk 34 ✓
+- [x] APK 7,028,691 B 已覆盖 download/上传器.apk；app-version.json + APK 双 URL 200 ✓
+- Ruling: ProgressDialog 是 Android 老 API（deprecated 但功能完好），零新依赖约束下不改 Material 对话框
+- Ruling: 版本比较用 versionCode（整数单调）而非 versionName 字符串，防 "1.10 > 1.9" 字面比较错误
+- 待用户：手机重装新 APK（v1.1.0）→ 设置页可见版本号 + 「检查更新」→ 下次发版时 bump-version.ps1 递增后即可应用内收到更新
+
+## 2026-12-02 v1.8.6 / v1.8.7（App）+ 桥接发布看门狗 — COMPLETE
+### App v1.8.6 → v1.8.7（versionCode 41 / versionName 1.8.7）
+- 记账：新增 LedgerLogic.kt（纯逻辑、无 Android 依赖）与 LedgerLogicTest；默认只看当月、月份本地生成可下钻、时间/金额/均摊三态排序 chip（再点切升降序）、未还分期置顶、切排序本地重排不再请求网络
+- 对话：上翻距底 > 120dp 出现「至底」气泡；每 30 条插时间标记（同天 HH:mm，跨天 M月d日 HH:mm）
+- 设置：AI 接口（地址/密钥/模型）读写电脑端 .env，密钥打码回显、留空保存不改，保存后 chat.reload() 热生效
+- BUG-6（下载进度条卡 0）：UpdateManager.applyProgress 支持 pct<0 → 不确定态进度条；根因是桥接 /download/* 用 createReadStream 直发退化成 chunked，body.contentLength() 返回 -1
+### 桥接（tools/mobile-uploader/bridge.js）
+- [x] 新增 `GET /download/*` 专用路由：serveFileRange 显式写 Content-Length / Accept-Ranges，支持 Range 断点与 .apk MIME；静态资源改 no-cache
+- [x] `decodeFlex` 补百分号转义完整性校验：`%ZZ` / 末尾单个 `%` / `%A` 返回 fb → 400（此前被当字面量拼进路径，最终只是 404，掩盖了客户端错误）
+- [x] `runPublish` 三重兜底（**真实 bug，不只是测试问题**）：watchdog 默认 10 分钟强制复位 publishRunning + `s.on("error")` 复位 + `BRIDGE_PUBLISH_DISABLED=1` 测试隔离开关。原状态：auto-publish.js 撞上 github:443 封网会挂很久，publishRunning 永久 true → /publish-status 永远 publishing、之后所有 publish 请求被挡，只能重启桥接
+### 测试
+- [x] test-bridge.js **105 checks 全过**（修两条历史遗留：`%ZZ` 靠上面的 decodeFlex 修好；`%E2%82` 改断言 404 —— E2 82 本身是合法 GBK 双字节，与 GBK 回退特性冲突，硬回 400 会误伤一切合法 GBK 文件名）
+- [x] mobile-uploader 全部 node:test：assistant-proxy 5 / crashlog 4 / download 6 / ledger 10 / media 7 / remote 8 = **40 pass 0 fail**
+- [x] App 单测 449 全过
+- Ruling: 非法 percent 转义 → 400；「UTF-8 截断但 GBK 合法」的字节序列按 GBK 语义处理（落 404 而非 400），因为 GBK 回退是既有兼容特性

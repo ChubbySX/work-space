@@ -433,6 +433,12 @@ function startServer(cfg){
 
   // 手机自动发布：node tools/auto-publish.js --repo <siteRoot>（无人值守，失败不回滚）
   function runPublish(repo, srcTail){
+    // 测试隔离：单元测试只验证 /publish-status 的字段与状态流转，不该真的 build + git push
+    // （本机 github:443 有间歇性 SNI 封锁，真实发布会挂很久，把 publishRunning 卡成 true）
+    if (process.env.BRIDGE_PUBLISH_DISABLED === "1"){
+      publishReport = { ts: Date.now(), ok: false, code: 0, version: null, msg: "publish disabled（BRIDGE_PUBLISH_DISABLED=1）", tail: srcTail || "" };
+      return;
+    }
     const tools = path.resolve(__dirname, "..", "..", "tools");
     const apj = path.join(tools, "auto-publish.js");
     if (!fs.existsSync(apj)){
@@ -441,14 +447,23 @@ function startServer(cfg){
     }
     publishRunning = true;
     publishReport = null;
+    // 本次发布是否被看门狗判超时（超时后 kill 仍会触发 exit，别用 exit 的报告覆盖超时原因）
+    let timedOut = false, publishTimer = null;
     try {
       const s = cp.spawn(process.execPath, [apj, "--repo", repo], { cwd: tools, detached: true, stdio: ["ignore", "pipe", "pipe"] });
       let out = "";
       const keep = (d) => { out = (out + d.toString()).slice(-4000); };
       if (s.stdout) s.stdout.on("data", keep);
       if (s.stderr) s.stderr.on("data", keep);
-      s.on("exit", (code) => {
+      s.on("error", (e) => {
+        if (publishTimer){ clearTimeout(publishTimer); publishTimer = null; }
         publishRunning = false;
+        publishReport = { ts: Date.now(), ok: false, code: -1, version: null, msg: "发布进程启动失败：" + String((e && e.message) || e), tail: srcTail || "" };
+      });
+      s.on("exit", (code) => {
+        if (publishTimer){ clearTimeout(publishTimer); publishTimer = null; }
+        publishRunning = false;
+        if (timedOut) return;
         const lines = out.trim().split(/\r?\n/).filter(Boolean);
         const fin = lines[lines.length - 1] || "";
         const okLine = /^PUBLISH_OK /.test(fin), failLine = /^PUBLISH_FAIL /.test(fin);
@@ -480,6 +495,18 @@ function startServer(cfg){
         }
       });
       s.unref();
+      // 看门狗：auto-publish.js 要 build + git push，github:443 间歇性 SNI 封锁时会挂很久。
+      // 没有超时的话 publishRunning 永远为 true：/publish-status 一直显示 publishing，
+      // 之后所有 publish 请求都被 !publishRunning 挡掉，只能重启桥接才能恢复。
+      const guardMs = Number(process.env.BRIDGE_PUBLISH_TIMEOUT_MS || 0) || 10 * 60 * 1000;
+      publishTimer = setTimeout(() => {
+        publishTimer = null;
+        timedOut = true;
+        try { s.kill(); } catch {}
+        publishRunning = false;
+        publishReport = { ts: Date.now(), ok: false, code: -1, version: null, msg: "发布超时（" + Math.round(guardMs / 1000) + " 秒未返回），已终止本次发布", tail: out.slice(-1200) || (srcTail || "") };
+      }, guardMs);
+      if (publishTimer.unref) publishTimer.unref();
     } catch (e) {
       publishRunning = false;
       publishReport = { ts: Date.now(), ok: false, code: 1, version: null, msg: String(e.message), tail: srcTail || "" };

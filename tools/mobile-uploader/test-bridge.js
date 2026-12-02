@@ -15,6 +15,9 @@ const appDir = path.join(__dirname, "app");
 const sibDir = path.join(__dirname, "app-test");
 fs.mkdirSync(sibDir, { recursive: true });
 fs.writeFileSync(path.join(sibDir, "leak.txt"), "SECRET-TOKEN-LIKE");
+// 测试只验证 /publish-status 的字段与状态流转：真实发布会 build + git push，
+// 本机 github:443 间歇性 SNI 封锁会把 publishRunning 卡成 true，让本文件后面的用例全失败
+process.env.BRIDGE_PUBLISH_DISABLED = "1";
 const cfg = { token: "t-ok", bindPort: 0, uploadRoot: tmpRoot, maxRaw: 1024 * 1024 };
 const srv = startServer(cfg);
 const { port } = srv.address();
