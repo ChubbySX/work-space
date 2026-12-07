@@ -1,6 +1,6 @@
 {
-  "versionCode": 41,
-  "versionName": "1.8.7",
-  "note": "v1.8.7 修复应用内更新下载进度条一直停在 0：①桥接 /download 改为专用路由，显式返回 Content-Length 与 Accept-Ranges（原先 chunked 导致客户端拿不到总长）②支持断点 Range 与 .apk 正确 MIME③App 端在总长未知时自动切不确定进度动画，不再卡死",
-  "updated": "2026-12-02"
+  "versionCode": 42,
+  "versionName": "1.9.0",
+  "note": "v1.9.0 站点浏览改为 App 内直开 + 应用级持久缓存：①「我的」页新增个人网站/情侣空间/水弹的魔法三站入口，点开即在 App 内打开（SiteViewActivity）②WebView 拦截所有请求做应用级持久缓存：图片/CSS/JS 缓存优先零流量直出，首页网络优先带 ETag 校验（304 复用本地），断网自动回落缓存可离线浏览③顶部实时显示「已缓存 X MB · N 项 · 本地命中/网络回源」④新增「站点缓存」管理页：逐站体量、单站/全体清除、一键预缓存⑤单站上限 40MB，超出按最旧淘汰",
+  "updated": "2026-12-07"
 }
