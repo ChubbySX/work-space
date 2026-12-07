@@ -1161,17 +1161,17 @@
       var left = (s - minD) / span * 100;
       var width = Math.max(3, (e - s) / span * 100);
       var prog = p.progress || 0;
-      var isDone = prog >= 100 && p.end;
-      var pctLeft = left + width;
-      var pctStyle = pctLeft > 88 ? "right:8px" : "left:calc(" + pctLeft + "% + 8px)";
-      var statusCls = isPaused ? " paused" : (p.end === "" ? " ongoing" : "");
-      var statusTxt = isPaused ? "已暂停 " : (p.end === "" ? "进行中 " : "");
+      var isCompleted = p.status === "completed" || (prog >= 100 && !!p.end);
+      var isDone = isCompleted;
+      var statusCls = isPaused ? " paused" : (isCompleted ? " done" : (p.end === "" ? " ongoing" : ""));
+      var statusTxt = isPaused ? "已暂停 " : (isCompleted ? "已完成 " : (p.end === "" ? "进行中 " : ""));
       rowsHtml += '<div class="gantt-row' + statusCls + '">' +
-        '<span class="gantt-label">' + esc(p.name) + '</span>' +
-        '<div class="gantt-track"><div class="gantt-bar' + (isDone ? " done" : "") + statusCls + '" style="left:' + left + '%;width:' + width + '%">' +
+        '<span class="gantt-label" title="' + esc(p.name) + '">' + esc(p.name) + '</span>' +
+        '<div class="gantt-track"><div class="gantt-bar' + statusCls + '" style="left:' + left + '%;width:' + width + '%">' +
         '<div class="gantt-bar-fill" style="width:' + prog + '%"></div>' +
-        '</div><span class="gantt-pct' + statusCls + '" style="' + pctStyle + '">' + statusTxt + prog + '%</span>' +
-        '</div></div>';
+        '</div></div>' +
+        '<span class="gantt-pct' + statusCls + '">' + statusTxt + prog + '%</span>' +
+        '</div>';
     });
 
     wrap.innerHTML = axisHtml + rowsHtml;
