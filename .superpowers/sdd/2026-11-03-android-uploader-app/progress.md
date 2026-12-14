@@ -87,7 +87,7 @@
 - 工程: D:\DS harnessw\work station\mobile-uploader-app\ (不进 git)
 - APK: D:\DS harnessw\work station\personal-website\tools\mobile-uploader\app\download\上传器.apk
 - 手机安装: http://100.87.169.111:8390/download/上传器.apk
-- token: 98663d8e706048c889ef6fa6891dd512 (App 首次设置填)
+- token: <BRIDGE_TOKEN> (App 首次设置填)
 
 ## 2026-11-04 Bugfix: 设置页测试连接永远报「无法连接或鉴权失败」— COMPLETE
 - 症状: 用户手机装 App 后点「保存并测试连接」→ 「❌ 无法连接或鉴权失败」, 即使网络/URL/token 全对。

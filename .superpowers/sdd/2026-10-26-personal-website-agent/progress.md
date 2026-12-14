@@ -66,7 +66,7 @@ NETWORK FINDING (informs paused push-skill task): push failure = intermittent SN
 - E2E: 勾选 publish=1 → 自动处理42s → 自动发布59.2s → 1.17.0.167 上线; 删除测试图再发 1.18.0.167; 线上同步 behind=0 ahead=0; 测试残留已清 (inbox 30→29)。
 - 提交: 167d070 (keep-local, 随E2E推上origin) + d5975fc/86cb6cd (自动发布) + 01820d7 (docs+test, keep-local 未推)。
 - 注意: 用户 WIP (css/style.css, index.html, js/main.js) 已随 E2E 自动发布 (git add -A 全量暂存) 一起上线。
-- 桥接 PID 71944 看门狗托管; token 98663d8e706048c889ef6fa6891dd512; Tailscale http://100.87.169.111:8390/?t=...
+- 桥接 PID 71944 看门狗托管; token <BRIDGE_TOKEN>; Tailscale http://100.87.169.111:8390/?t=...
 
 ## 2026-11-02/03 桥接面板卡死修复 (m06305)
 - 症状: 桥接面板窗口无法关闭 (无系统关闭钮, Alt+F4 被 FormClosing swallow, 只能托盘退出); 桥接死掉后面板无响应 (Timer 1.5s tick 同步 Invoke-RestMethod -TimeoutSec 2 阻塞 UI 线程)。

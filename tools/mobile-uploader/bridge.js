@@ -6,10 +6,10 @@
 // GET    /thumb?p=<rel>&site=<key>                       serve thumbnail
 // GET    /history?site=<key>                             inbox items newest-first
 // GET    /status?site=<key>                              summary
-// GET    /info                                           {ips, port, token} for QR codes
+// GET    /info                                           {ips, port}（不再回 token）
 // GET    /sites                                          [{key, name}] list of configured sites
-// GET    /monitor-data                                   {inflight, recent, requests} polled by monitor
-// GET    /monitor                                        desktop 监控窗 (QR + live uploads + delete)
+// GET    /monitor-data                                   {inflight, recent, requests} polled by monitor（需鉴权）
+// GET    /monitor                                        desktop 监控窗 (QR + live uploads + delete，仅本机+鉴权)
 // POST   /request {intent,text,site}                     手机端指令/发布请求
 // GET    /requests?site=<key>                            pending 指令列表
 // DELETE /monitor-item?id=<id>&site=<key>                remove staging file + inbox entry
@@ -17,6 +17,8 @@
 // Mutations require: Authorization: Bearer <token>
 const http = require("http"), fs = require("fs"), path = require("path"), crypto = require("crypto"), os = require("os");
 const cp = require("child_process");
+const net = require("net");
+const { pipeline } = require("stream/promises"); // P1-15：stream.pipeline 替代 .pipe（流错误不再悬挂/漏清理）
 
 const MAX_BODY = 12 * 1024 * 1024;   // base64 cap (legacy path)
 const MAX_RAW  = 200 * 1024 * 1024;  // raw cap (videos OK)
@@ -83,7 +85,12 @@ function lanIPs(){
   } catch (e) {}
   return [...new Set(out)];
 }
-function json(res, code, obj){ res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" }); res.end(JSON.stringify(obj)); }
+// P2 稳定性：headers 已发（如代理 502 前状态行已写）时只收尾，不再 writeHead——
+// 否则抛 ERR_HTTP_HEADERS_SENT，未捕获会打崩进程
+function json(res, code, obj){
+  if (res.headersSent){ try { res.end(); } catch {} return; }
+  try { res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" }); res.end(JSON.stringify(obj)); } catch {}
+}
 
 // ---- 媒体预览（App 上传历史缩略图 / 原文件播放） ----
 const MEDIA_IMG_RE = /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i;
@@ -110,7 +117,11 @@ function resolveUploadFile(sc, file){
   for (const c of cands){
     const fp = path.resolve(c);
     if (!fp.startsWith(root + path.sep)) continue;
-    if (isFile(fp)) return fp;
+    try {
+      const real = fs.realpathSync(fp); // P1-12：realpath 归一 junction/大小写变体，防绕过前缀校验
+      if (!real.startsWith(root + path.sep)) continue;
+      if (isFile(real)) return real;
+    } catch {}
   }
   return null;
 }
@@ -119,8 +130,13 @@ function resolveUploadFile(sc, file){
 function resolvePlaceMedia(sc, e){
   const t = e && e.result && e.result.target;
   if (!t) return null;
-  const fp = path.resolve(path.join(sc.siteRoot, sc.albumsDir, t));
-  return isFile(fp) ? fp : null;
+  const base = path.resolve(path.join(sc.siteRoot, sc.albumsDir));
+  const fp = path.resolve(base, t);
+  if (fp !== base && !fp.startsWith(base + path.sep)) return null; // 防 ../ 越界
+  try {
+    const real = fs.realpathSync(fp); // P1-12：realpath 归一后再校验
+    return isFile(real) ? real : null;
+  } catch { return null; }
 }
 
 function locateMedia(sc, id){
@@ -167,30 +183,48 @@ function ffmpegBin(){
   return "ffmpeg";
 }
 
-// 视频首帧抽到 <thumbsDir>/.vthumb/<id>.jpg 并缓存
+// 视频首帧抽到 <thumbsDir>/.vthumb/<id>.jpg 并缓存（P1-16：异步 execFile + in-flight 去重）
 function videoThumb(sc, id, file){
   const dir = path.join(sc.siteRoot, sc.thumbsDir, ".vthumb");
   const out = path.join(dir, safeName(id) + ".jpg");
-  if (isFile(out)) return out;
-  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
-  try {
-    cp.execFileSync(ffmpegBin(), ["-ss", "0.5", "-i", file, "-frames:v", "1", "-vf", "scale='min(720,iw)':-2", "-q:v", "4", "-y", out],
-      { timeout: 20000, stdio: "ignore" });
-  } catch {}
-  return isFile(out) ? out : null;
+  if (isFile(out)) return Promise.resolve(out);
+  const key = "v:" + out;
+  let p = thumbJobs.get(key);
+  if (!p){
+    p = (async () => {
+      try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+      try {
+        await cp.execFile(ffmpegBin(), ["-ss", "0.5", "-i", file, "-frames:v", "1", "-vf", "scale='min(720,iw)':-2", "-q:v", "4", "-y", out],
+          { timeout: 20000, stdio: "ignore" });
+      } catch {}
+      thumbJobs.delete(key);
+      return isFile(out) ? out : null;
+    })();
+    thumbJobs.set(key, p);
+  }
+  return p;
 }
 
 // 图片兜底缩略图（webp 缺失时）：ffmpeg 压到 720 宽，缓存到 <thumbsDir>/.ithumb/<id>.jpg
 function imageThumb(sc, id, file){
   const dir = path.join(sc.siteRoot, sc.thumbsDir, ".ithumb");
   const out = path.join(dir, safeName(id) + ".jpg");
-  if (isFile(out)) return out;
-  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
-  try {
-    cp.execFileSync(ffmpegBin(), ["-i", file, "-frames:v", "1", "-vf", "scale='min(720,iw)':-2", "-q:v", "5", "-y", out],
-      { timeout: 20000, stdio: "ignore" });
-  } catch {}
-  return isFile(out) ? out : null;
+  if (isFile(out)) return Promise.resolve(out);
+  const key = "i:" + out;
+  let p = thumbJobs.get(key);
+  if (!p){
+    p = (async () => {
+      try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+      try {
+        await cp.execFile(ffmpegBin(), ["-i", file, "-frames:v", "1", "-vf", "scale='min(720,iw)':-2", "-q:v", "5", "-y", out],
+          { timeout: 20000, stdio: "ignore" });
+      } catch {}
+      thumbJobs.delete(key);
+      return isFile(out) ? out : null;
+    })();
+    thumbJobs.set(key, p);
+  }
+  return p;
 }
 
 // 带 Range 的静态响应（视频拖动播放需要）
@@ -210,13 +244,15 @@ function serveFileRange(req, res, fp){
       "Content-Type": type, "Content-Range": "bytes " + start + "-" + end + "/" + size,
       "Content-Length": end - start + 1, "Accept-Ranges": "bytes", "Cache-Control": "max-age=3600"
     });
-    fs.createReadStream(fp, { start: start, end: end }).pipe(res);
+    pipeline(fs.createReadStream(fp, { start: start, end: end }), res)
+      .catch(() => { try { res.end(); } catch {} }); // P1-15：pipeline 传播流错误并清理，不再悬挂
     return;
   }
   res.writeHead(200, {
     "Content-Type": type, "Content-Length": size, "Accept-Ranges": "bytes", "Cache-Control": "max-age=3600"
   });
-  fs.createReadStream(fp).pipe(res);
+  pipeline(fs.createReadStream(fp), res)
+    .catch(() => { try { res.end(); } catch {} });
 }
 
 // ---- build multi-site config map (backward compatible with old single-site format) ----
@@ -253,152 +289,208 @@ function buildSites(cfg){
 }
 
 const MONITOR_HTML = `<!DOCTYPE html>
-<html lang="zh"><head><meta charset="utf-8">
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>上传监控</title><style>
-body{margin:0;font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif;background:#222236;color:#eee;padding:16px;box-sizing:border-box}
-h1{font-size:16px;margin:0 0 4px}
-h2{font-size:14px;margin:14px 0 4px;color:#9aa}
-.sub{color:#9aa;font-size:12px;margin-bottom:12px}
-.qrs{display:flex;flex-wrap:wrap;gap:14px;margin-bottom:14px}
-.qr{background:#1a1a2a;border:1px solid #333;border-radius:10px;padding:10px;text-align:center}
-.qr img{width:150px;height:150px;image-rendering:pixelated;background:#fff;padding:6px;border-radius:6px;margin-bottom:6px}
-.qr .lbl{font-size:12px;color:#9aa}
-.qr .tip{font-size:10px;color:#667;margin-top:2px;word-break:break-all}
-.item{display:flex;align-items:center;gap:10px;background:#1a1a2a;border:1px solid #333;border-radius:8px;padding:8px 10px;margin:8px 0}
-.item .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.item .st{font-size:12px;white-space:nowrap}
-.item .badge{font-size:10px;background:#345;border-radius:4px;padding:2px 6px;color:#adf;white-space:nowrap}
-.bar{height:5px;background:#333;border-radius:3px;overflow:hidden;flex:1;min-width:80px}
-.bar i{display:block;height:100%;background:#5ad676;transition:width .2s}
-.ok{color:#5ad676}.bad{color:#e85555}.pend{color:#e8b442}
-button{background:#3a5;border:none;color:#fff;border-radius:6px;padding:5px 12px;cursor:pointer}
-button.rm{background:#8a3c3c}
-.empty{color:#667;text-align:center;padding:24px 0}
-#toasts{position:fixed;top:14px;right:14px;z-index:9;display:flex;flex-direction:column;gap:8px}
-.toast{background:#1a3b2a;border:1px solid #3a6;color:#adf;border-radius:8px;padding:9px 14px;animation:fadein .25s}
-@keyframes fadein{from{opacity:0;transform:translateY(-6px)}to{opacity:1}}
-</style></head><body>
-<h1>📲 上传监控</h1>
-<div class="sub" id="sub">连接：</div>
-  <div style="margin:10px 0"><button id="procBtn" style="background:#4CAF50;color:#fff;border:0;border-radius:6px;padding:8px 16px;font:inherit;cursor:pointer">🔄 一键处理</button><span id="procSt" style="font-size:12px;color:#9aa;margin-left:10px"></span></div>
-  <div id="pubBox" style="display:none;margin:4px 0 10px;background:#1a1a2a;border:1px solid #3a5;border-radius:8px;padding:8px 12px;font-size:13px"><b>🚀 手机端自动发布：</b><span id="pubSt"></span></div>
-<div class="qrs" id="qrs"></div>
-<div id="list"></div>
-<h2 id="reqh">📌 来自手机的指令</h2><div id="req"></div>
-<div id="toasts"></div>
-<script src="vendor/qrcode.js"></script>
+<title>上传桥监控</title>
+<!--
+  手机「上传模式」监控页（v1.8.5）—— 单文件、零依赖。
+  手机浏览器打开 http://<电脑IP>:8390/monitor ，输入桥 token 后：
+    - 实时看：处理中(N) · 成功(绿) · 失败(红) · 待云端处理
+    - 每行显示：站点名 · 相册名 · 原文件名 · 缩略图 · 进度条（云端处理进度）
+    - 失败行可点「重试」→ 重新走 auto-process
+    - 可勾选「自动刷新」每 2s 轮询 /monitor-data
+    - 右上下发「给手机扫码」二维码（扫码直接进上传模式）
+  安全（v1.9.1 安全批）：/monitor 仅本机可访问；页面所有请求带 Authorization: Bearer <token>；
+    /monitor-data 也可用 /monitor 下发的会话 cookie（HttpOnly）轮询；
+    一键润色 /process、/polish 已改 POST。
+  桥地址固定 http://<电脑IP>:8390 —— 手机浏览器打开 http://<电脑IP>:8390/monitor 。
+-->
+<style>
+  :root { --bg:#0f1420; --card:#1a2233; --line:#2a3550; --fg:#e8edf7; --dim:#8fa0c0;
+          --ok:#31c48d; --bad:#f05252; --run:#f59e0b; --chip:#243250; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+         background:var(--bg); color:var(--fg); font-size:14px; }
+  header { position:sticky; top:0; z-index:5; display:flex; align-items:center; gap:10px;
+           padding:10px 14px; background:#131a2aee; border-bottom:1px solid var(--line);
+           backdrop-filter:blur(6px); flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0; font-weight:600; }
+  .chip { background:var(--chip); border:1px solid var(--line); border-radius:999px;
+          padding:3px 10px; font-size:12px; color:var(--dim); }
+  .chip b { color:var(--fg); }
+  .chip.ok b { color:var(--ok); } .chip.bad b { color:var(--bad); } .chip.run b { color:var(--run); }
+  input[type=text] { background:#0d1322; border:1px solid var(--line); color:var(--fg);
+         border-radius:8px; padding:6px 10px; font-size:13px; width:180px; }
+  button { background:#2b3a5c; color:var(--fg); border:1px solid var(--line); border-radius:8px;
+           padding:6px 12px; font-size:13px; cursor:pointer; }
+  button:hover { background:#35486f; }
+  button.primary { background:#2563eb; border-color:#2563eb; }
+  button.danger { background:#7f1d1d; border-color:#93333a; }
+  main { max-width:960px; margin:0 auto; padding:14px; display:flex; flex-direction:column; gap:10px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 14px; }
+  .card h2 { font-size:13px; color:var(--dim); margin:0 0 8px; font-weight:600; letter-spacing:.5px; }
+  .row { display:flex; align-items:center; gap:10px; padding:8px 6px; border-bottom:1px solid #202b44; }
+  .row:last-child { border-bottom:none; }
+  .thumb { width:44px; height:44px; border-radius:8px; object-fit:cover; background:#0d1322;
+           flex:none; border:1px solid var(--line); }
+  .meta { flex:1; min-width:0; }
+  .meta .t { font-weight:600; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .meta .s { font-size:12px; color:var(--dim); margin-top:2px;
+             white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .badge { font-size:11px; padding:2px 8px; border-radius:999px; flex:none; }
+  .badge.ok { background:#0f3d2e; color:var(--ok); }
+  .badge.bad { background:#4a1418; color:var(--bad); }
+  .badge.run { background:#4a3a10; color:var(--run); }
+  .badge.wait { background:#243250; color:var(--dim); }
+  .pbar { height:6px; border-radius:4px; background:#0d1322; overflow:hidden; margin-top:6px; flex:none; width:120px; }
+  .pbar i { display:block; height:100%; background:linear-gradient(90deg,#2563eb,#31c48d); }
+  .empty { color:var(--dim); text-align:center; padding:18px 0; font-size:13px; }
+  .qrwrap { display:flex; flex-direction:column; align-items:center; gap:8px; }
+  #monitorQr { width:180px; height:180px; background:#fff; border-radius:10px; padding:6px; }
+  .url { font-size:11px; color:var(--dim); word-break:break-all; text-align:center; max-width:240px; }
+  .hist { font-size:12px; color:var(--dim); }
+  .hist b { color:var(--fg); }
+  @media (max-width:640px){ header h1 { font-size:14px; } input[type=text]{ width:120px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>📡 上传桥监控</h1>
+  <span class="chip run">处理中 <b id="nRun">0</b></span>
+  <span class="chip ok">成功 <b id="nOk">0</b></span>
+  <span class="chip bad">失败 <b id="nBad">0</b></span>
+  <span class="chip">待云端处理 <b id="nWait">0</b></span>
+  <input type="text" id="token" placeholder="桥 token（必填）" autocomplete="off">
+  <button onclick="load()">刷新</button>
+  <label class="chip"><input type="checkbox" id="auto" onchange="toggleAuto()"> 自动刷新</label>
+  <span class="chip" id="lastUpd">—</span>
+</header>
+<main>
+  <div class="card">
+    <h2>处理队列</h2>
+    <div id="rows"><div class="empty">等待数据…（输入 token 后点刷新）</div></div>
+  </div>
+  <div class="card">
+    <h2>给手机扫码（直接进上传模式）</h2>
+    <div class="qrwrap">
+      <img id="monitorQr" alt="二维码（输入 token 后生成）" src="data:image/png;base64, ">
+      <div class="url" id="monitorUrl">输入 token 后生成二维码</div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>历史统计（今日）</h2>
+    <div class="hist" id="hist">—</div>
+  </div>
+</main>
+<script src="qrcode.js"></script>
 <script>
-var base = location.origin;
-var seen = {};
-function toast(m){ var t = document.createElement("div"); t.className = "toast"; t.textContent = m; document.getElementById("toasts").appendChild(t); setTimeout(function(){ t.remove(); }, 4000); }
-function fmt(n){ if (n >= 1048576) return (n/1048576).toFixed(1) + "MB"; if (n >= 1024) return Math.round(n/1024) + "KB"; return n + "B"; }
-function qrCard(url, label){
-  var cell = document.createElement("div"); cell.className = "qr";
-  var img = document.createElement("img");
-  try { var q = qrcode(0, "M"); q.addData(url); q.make(); img.src = q.createDataURL(4, 6); } catch(e){ img.alt = "(qrcode error)"; }
-  cell.appendChild(img);
-  var l = document.createElement("div"); l.className = "lbl"; l.textContent = label; cell.appendChild(l);
-  var t = document.createElement("div"); t.className = "tip"; t.textContent = url; cell.appendChild(t);
-  document.getElementById("qrs").appendChild(cell);
-}
-function del(id, site){
-  if (!confirm("删除这条已上传的内容？")) return;
-  var qs = "?id=" + encodeURIComponent(id);
-  if (site) qs += "&site=" + encodeURIComponent(site);
-  fetch(base + "/monitor-item" + qs, { method: "DELETE" })
-    .then(function(r){ return r.json(); }).then(function(j){ if (j && j.ok) toast("已删除该上传"); }).catch(function(){});
-}
-function render(d){
-  document.getElementById("sub").textContent = "上传中 " + d.inflight.length + " · 最近 " + d.recent.length + " 项" + (d.requests && d.requests.length ? " · 指令 " + d.requests.length + " 条" : "");
-  var list = document.getElementById("list"); list.innerHTML = "";
-  d.inflight.forEach(function(it){
-    var row = document.createElement("div"); row.className = "item";
-    var nm = document.createElement("div"); nm.className = "nm"; nm.textContent = it.name + "（" + fmt(it.received) + (it.total ? " / " + fmt(it.total) : "") + "）";
-    var bar = document.createElement("div"); bar.className = "bar";
-    var i = document.createElement("i"); var pct = it.total ? Math.min(100, Math.round(it.received / it.total * 100)) : 0; i.style.width = pct + "%";
-    bar.appendChild(i);
-    var st = document.createElement("div"); st.className = "st pend"; st.textContent = "上传中 " + pct + "%";
-    if (it.site) { var bd = document.createElement("span"); bd.className = "badge"; bd.textContent = it.site; row.appendChild(bd); }
-    row.appendChild(nm); row.appendChild(bar); row.appendChild(st); list.appendChild(row);
-  });
-  if (!d.inflight.length){ var h = document.createElement("div"); h.className = "empty"; h.textContent = "— 当前没有上传中 —"; list.appendChild(h); }
-  d.recent.forEach(function(it){
-    var row = document.createElement("div"); row.className = "item";
-    var nm = document.createElement("div"); nm.className = "nm"; nm.textContent = it.name + "（" + fmt(it.received) + "）";
-    var st = document.createElement("div"); st.className = "st ok"; st.textContent = "已收到 · " + it.tag;
-    var rm = document.createElement("button"); rm.className = "rm"; rm.textContent = "删除"; rm.onclick = function(){ del(it.id, it.site); };
-    if (it.site) { var bd = document.createElement("span"); bd.className = "badge"; bd.textContent = it.site; row.appendChild(bd); }
-    row.appendChild(nm); row.appendChild(st); row.appendChild(rm); list.appendChild(row);
-  });
-  var reqh = document.getElementById("reqh"), req = document.getElementById("req");
-  if (!req) return;
-  var reqs = d.requests || [];
-  reqh.style.display = reqs.length ? "" : "none";
-  req.innerHTML = "";
-  if (!reqs.length){ var e = document.createElement("div"); e.className = "empty"; e.textContent = "— 手机还没发过指令 —"; req.appendChild(e); }
-  reqs.forEach(function(it){
-    var row = document.createElement("div"); row.className = "item";
-    var nm = document.createElement("div"); nm.className = "nm";
-    nm.textContent = (it.intent === "publish" ? "🚀 发布请求" : "📝 指令") + "：" + it.text;
-    var st = document.createElement("div"); st.className = "st pend"; st.textContent = "待处理";
-    if (it.site) { var bd = document.createElement("span"); bd.className = "badge"; bd.textContent = it.site; row.appendChild(bd); }
-    row.appendChild(nm); row.appendChild(st); req.appendChild(row);
-  });
-}
-// baseline: 记住当前已存在的 recent ids（不弹 toast），之后新增的才提示
-fetch(base + "/monitor-data").then(function(r){ return r.json(); }).then(function(d){
-  d.recent.forEach(function(it){ seen[it.id] = 1; });
-}).catch(function(){});
-fetch(base + "/info").then(function(r){ return r.json(); }).then(function(j){
-  if (j && j.ips && j.ips.length){
-    j.ips.forEach(function(ip){
-      qrCard("http://" + ip + ":" + j.port + "/?t=" + j.token, "扫码连接（" + ip + "）");
-      qrCard("http://" + ip + ":" + j.port + "/download/%E4%B8%8A%E4%BC%A0%E5%99%A8.apk", "下载上传器 App（" + ip + "）");
-    });
-  } else { qrCard("", "(获取本机地址失败)"); }
-}).catch(function(){});
-setInterval(function(){
-  fetch(base + "/monitor-data").then(function(r){ return r.json(); }).then(function(d){
-    render(d);
-    var ps = document.getElementById("procSt"), pb = document.getElementById("procBtn");
-    if (ps && pb){
-      if (d.lastOp && d.lastOp.ts){
-        pb.disabled = false;
-        ps.textContent = d.lastOp.fatal ? "上次：❌ 致命 " + d.lastOp.fatal
-          : "上次：" + d.lastOp.ts + " — 归位 " + (d.lastOp.placed || []).length + " · 未识别 " + (d.lastOp.unclassified || []).length + " · 失败 " + (d.lastOp.failed || []).length
-            + (d.lastOp.build ? " · 构建 " + (d.lastOp.build.build || "?") : "");
-      } else { ps.textContent = ""; }
-    }
-    var pub = d.publish || {}, pbx = document.getElementById("pubBox"), pst = document.getElementById("pubSt");
-    if (pbx && pst){
-      if (pub.running){ pbx.style.display = ""; pst.textContent = "处理/发布进行中…"; }
-      else if (pub.report){
-        pbx.style.display = "";
-        pst.textContent = pub.report.ok
-          ? "✅ 已上线" + (pub.report.version ? " v" + pub.report.version : "") + "（" + (pub.report.msg || "推送成功") + "）"
-          : "❌ " + (pub.report.msg || "发布失败") + "（内容已留本地，下次勾选发布会补推）";
-        pbx.style.borderColor = pub.report.ok ? "#3a5" : "#a55";
-      } else { pbx.style.display = "none"; }
-    }
-  }).catch(function(){});
-}, 1000);
-setInterval(function(){
-  fetch(base + "/monitor-data").then(function(r){ return r.json(); }).then(function(d){
-    d.recent.forEach(function(it){ if (!seen[it.id]){ seen[it.id] = 1; toast("✓ 上传完成：" + it.name + (it.site ? "（" + it.site + "）" : "")); } });
-  }).catch(function(){});
-}, 1500);
+const $ = id => document.getElementById(id);
+const TOKEN = () => $("token").value.trim();
+let timer = null;
 
-document.getElementById("procBtn").addEventListener("click", function(){
-  var pb = this, ps = document.getElementById("procSt");
-  pb.disabled = true; ps.textContent = "启动中…";
-  fetch(base + "/process").then(function(r){ return r.json(); }).then(function(j){
-    if (j && j.ok){ ps.textContent = "处理中…完成后自动显示结果"; }
-    else { pb.disabled = false; ps.textContent = (j && j.msg) || "启动失败"; }
-  }).catch(function(){ pb.disabled = false; ps.textContent = "桥接未连接"; });
-});
+// 所有请求带 Authorization（token）；credentials 带上 /monitor 下发的会话 cookie（/monitor-data 轮询免重复带 token）
+function authHeaders(){
+  const t = TOKEN();
+  return t ? { "Authorization": "Bearer " + t } : {};
+}
+async function fetchJSON(u, opts){
+  opts = opts || {};
+  opts.headers = Object.assign({}, opts.headers || {}, authHeaders());
+  opts.credentials = "include";
+  const r = await fetch(u, opts);
+  const t = await r.text();
+  let j = null; try { j = JSON.parse(t); } catch {}
+  if (!r.ok) throw new Error((j && j.error) || ("HTTP " + r.status));
+  return j;
+}
+
+async function load(){
+  try {
+    const d = await fetchJSON("/monitor-data");
+    $("nRun").textContent = d.running || 0;
+    $("nOk").textContent = d.ok || 0;
+    $("nBad").textContent = d.bad || 0;
+    $("nWait").textContent = d.wait || 0;
+    $("hist").innerHTML = "今日上传 <b>" + (d.total || 0) + "</b> · 成功 <b>" + (d.ok || 0) +
+      "</b> · 失败 <b>" + (d.bad || 0) + "</b> · 云端处理队列 <b>" + (d.pending || 0) + "</b>";
+    const rows = $("rows");
+    const list = d.processing || [];
+    if (!list.length){ rows.innerHTML = '<div class="empty">当前没有处理中的任务</div>'; }
+    else {
+      rows.innerHTML = "";
+      for (const p of list){
+        const row = document.createElement("div"); row.className = "row";
+        const pct = Math.round((p.progress || 0) * 100);
+        row.innerHTML =
+          '<img class="thumb" src="/thumb?p=' + encodeURIComponent(p.thumb || "") + '&site=' + encodeURIComponent(p.site || "") + '" onerror="this.style.visibility=\'hidden\'">' +
+          '<div class="meta"><div class="t">' + (p.name || p.id) + '</div>' +
+          '<div class="s">' + (p.site || "") + (p.stage ? " · " + p.stage : "") +
+          (p.step ? " · " + p.step : "") + '</div>' +
+          '<div class="pbar"><i style="width:' + pct + '%"></i></div></div>' +
+          '<span class="badge ' + (p.stage === "done" ? "ok" : "run") + '">' + pct + '%</span>';
+        rows.appendChild(row);
+      }
+    }
+    $("lastUpd").textContent = "更新于 " + new Date().toLocaleTimeString();
+  } catch (e) {
+    $("rows").innerHTML = '<div class="empty" style="color:#f05252">读取失败：' + e.message + "（检查 token / 电脑桥是否在跑）</div>";
+  }
+  buildMonitorQr();
+}
+
+function buildMonitorQr(){
+  // P0-2：/info 不再回 token，二维码走鉴权路由 /qr-auth（页面已有 TOKEN）
+  const base = location.origin + "/qr-auth?t=" + encodeURIComponent(TOKEN() || "");
+  const qr = qrcode(0, "M");
+  qr.addData(base); qr.make();
+  const cell = 6, quiet = 4;
+  const n = qr.getModuleCount() + quiet * 2;
+  const cv = document.createElement("canvas");
+  cv.width = cv.height = n * cell;
+  const ctx = cv.getContext("2d");
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.fillStyle = "#111";
+  for (let r = 0; r < qr.getModuleCount(); r++)
+    for (let c = 0; c < qr.getModuleCount(); c++)
+      if (qr.isDark(r, c)) ctx.fillRect((c + quiet) * cell, (r + quiet) * cell, cell, cell);
+  $("monitorQr").src = cv.toDataURL("image/png");
+  $("monitorUrl").textContent = base;
+}
+
+// v1.8.7（BUG-9）：一键重传 —— 失败任务重新走 auto-process（POST /process，携带 token）
+async function retryProcess(id){
+  try {
+    await fetchJSON("/process?resend=1&id=" + encodeURIComponent(id), { method: "POST" });
+    load();
+  } catch (e){ alert("重试失败：" + e.message); }
+}
+
+// v1.8.5：一键润色 —— 把带 #draft 标记的本地草稿交给云端模型改写（POST /polish，携带 token）
+async function polishDraft(id){
+  try {
+    await fetchJSON("/polish?id=" + encodeURIComponent(id), { method: "POST" });
+    load();
+  } catch (e){ alert("润色失败：" + e.message); }
+}
+
+async function deleteItem(id){
+  if (!confirm("从监控队列删除这条记录？（不删云端文件）")) return;
+  try { await fetchJSON("/monitor-item?id=" + encodeURIComponent(id), { method: "DELETE" }); load(); }
+  catch (e){ alert("删除失败：" + e.message); }
+}
+
+function toggleAuto(){
+  if ($("auto").checked){ timer = setInterval(load, 2000); load(); }
+  else { clearInterval(timer); timer = null; }
+}
+$("token").addEventListener("keydown", e => { if (e.key === "Enter") load(); });
+load();
 </script>
-</body></html>`;
+</body>
+</html>
+`;
 
 function startServer(cfg){
   const token = process.env.BRIDGE_TOKEN || cfg.token, bindPort = cfg.bindPort || 0;
@@ -523,17 +615,46 @@ function startServer(cfg){
     return SITES[key];
   }
 
+  // ?t=<token> 只允许在浏览器播放场景（系统播放器/浏览器无法加 Authorization 头）
+  const T_ROUTE_WHITELIST = new Set(["/voice", "/mediafile"]);
+  // P1：路径规范化（统一解码一次、折叠 //）——白名单校验与拼接用同一规范化串，防双编码绕过
+  function normalizePath(raw){
+    let p;
+    try { p = decodeURIComponent(raw); } catch { return null; }
+    p = p.replace(/\/{2,}/g, "/");
+    return p || null;
+  }
+  // P2：/monitor 仅本机可访问（桌面监控窗）
+  function isLoopback(remote){
+    if (!remote) return true; // 无 socket（测试注入）按本机处理
+    if (net.isIP(remote) === 0) return true; // 非 IP（unix socket 等）按本机处理
+    if (remote === "::1") return true;
+    if (remote.startsWith("::ffff:")) return isLoopback(remote.slice(7));
+    if (net.isIP(remote) === 4) return remote === "127.0.0.1" || remote.startsWith("127.");
+    return false;
+  }
+  // 监控页会话 cookie：/monitor 下发、/monitor-data 校验（页面轮询免每次带 token）
+  const MONITOR_COOKIE = "mu_monitor";
+  const monitorCookieVal = token ? crypto.createHmac("sha256", token).update("monitor").digest("hex") : "";
+  function hasMonitorCookie(req){
+    if (!monitorCookieVal) return false;
+    const c = (req.headers.cookie || "").split(";").map(s => s.trim()).find(s => s.startsWith(MONITOR_COOKIE + "="));
+    return !!c && c.slice(MONITOR_COOKIE.length + 1) === monitorCookieVal;
+  }
+
   const srv = http.createServer((req, res) => {
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Site");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+    try {
+    // P0-3：不再回 Access-Control-Allow-Origin: *（任意跨站页面可携 token 调用写接口）。
+    // 同源（监控页/上传器页）与局域网 App 走 Authorization 头，不需要通配 CORS。
     if (req.method === "OPTIONS") { res.writeHead(204); res.end(); return; }
 
     const auth = req.headers["authorization"] || "";
     const tok = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-    // 也接受 ?t=<token>（系统播放器/浏览器无法加 Authorization 头时用）
-    let qtok = "";
-    try { qtok = new URL(req.url, "http://x").searchParams.get("t") || ""; } catch {}
+    // ?t=<token> 仅白名单路由放行（其余路由即便带 ?t= 也当无 token）
+    const pathOnly = (() => { try { return normalizePath(new URL(req.url, "http://x").pathname); } catch { return null; } })();
+    const qtok = pathOnly && T_ROUTE_WHITELIST.has(pathOnly)
+      ? (() => { try { return new URL(req.url, "http://x").searchParams.get("t") || ""; } catch { return ""; } })()
+      : "";
     const authed = (tok === token || qtok === token) && !!token;
     function deny(code, msg){ try { req.resume(); } catch {}; json(res, code, { error: msg }); return; }
     const url = () => { try { return new URL(req.url, "http://x"); } catch { return null; } };
@@ -560,10 +681,20 @@ function startServer(cfg){
       } catch { return fb; }
     }
 
-    // GET /info — addresses + port + token for the monitor QR codes
+    // GET /info — addresses + port（P0-2：不再回 token；监控页二维码改走 /qr-auth 鉴权路由）
     if (req.method === "GET" && req.url.split("?")[0] === "/info"){
       const port = srv.address() ? srv.address().port : bindPort;
-      json(res, 200, { ips: lanIPs(), port, token });
+      json(res, 200, { ips: lanIPs(), port });
+      return;
+    }
+
+    // GET /qr-auth?t=<token> — 监控页二维码专用：校验 token 后回 ips/port（token 不进 /info）
+    if (req.method === "GET" && req.url.split("?")[0] === "/qr-auth"){
+      const u = url(); if (!u) return deny(400, "bad uri");
+      const t = u.searchParams.get("t") || "";
+      if (!token || t !== token){ return deny(401, "unauthorized"); }
+      const port = srv.address() ? srv.address().port : bindPort;
+      json(res, 200, { ips: lanIPs(), port });
       return;
     }
 
@@ -614,8 +745,9 @@ function startServer(cfg){
       return;
     }
 
-    // GET /thumb?p=<rel>&site=<key> — serve a thumbnail
+    // GET /thumb?p=<rel>&site=<key> — serve a thumbnail（P1：需鉴权）
     if (req.method === "GET" && req.url.split("?")[0] === "/thumb"){
+      if (!authed){ return deny(401, "unauthorized"); }
       const u = url(); if (!u) return deny(400, "bad uri");
       let p = decodeFlex(u.searchParams.get("p") || "", "");
       if (!p){ json(res, 404, { error: "no thumb" }); return; }
@@ -626,20 +758,22 @@ function startServer(cfg){
       try {
         if (fs.statSync(fp).isFile()){
           res.writeHead(200, { "Content-Type": "image/webp", "Cache-Control": "max-age=3600" });
-          fs.createReadStream(fp).pipe(res); return;
+          pipeline(fs.createReadStream(fp), res).catch(() => { try { res.end(); } catch {} }); return;
         }
       } catch {}
       json(res, 404, { error: "no thumb" });
       return;
     }
 
-    // GET /assistant/* — 代理到 ai-assistant 远程桥。白名单路由，双向 token。
+    // /assistant/* — 代理到 ai-assistant 远程桥。白名单路由，双向 token。
     const ASSISTANT_ROUTES = new Set(["/health", "/today", "/ask", "/control", "/listen", "/reminders", "/results", "/chat-export", "/history", "/wallet", "/wallet/transfer", "/wallet/hongbao", "/wallet/hongbao/action", "/wallet/spend", "/tts", "/tts/status", "/voice", "/llm-config"]);
     if (req.url.split("?")[0].startsWith("/assistant")) {
       if (!authed) { return deny(401, "unauthorized"); }
-      const sub = decodeFlex(req.url.split("?")[0].replace(/^\/assistant/, "") || "/", "/");
-      const subPath = sub.split("?")[0];
-      if (!ASSISTANT_ROUTES.has(subPath)) { return deny(400, "unknown assistant route: " + subPath); }
+      // P1：规范化路径与拼接用同一串（防 %2F/%2e 编码绕过白名单）
+      const norm = normalizePath(req.url.split("?")[0]);
+      if (!norm || !norm.startsWith("/assistant")) { return deny(400, "bad path"); }
+      const sub = norm === "/assistant" ? "/" : norm.slice("/assistant".length);
+      if (!ASSISTANT_ROUTES.has(sub)) { return deny(400, "unknown assistant route: " + sub); }
       // query string 要原样透传（/results?since=、/reminders?since= 都是增量拉取的关键参数）
       const qIdx = req.url.indexOf("?");
       const qs = qIdx >= 0 ? req.url.slice(qIdx) : "";
@@ -659,23 +793,27 @@ function startServer(cfg){
       return;
     }
 
-    // /remote/* — 代理到启动器服务遥控桥。白名单路由，双向 token。
+    // /remote/* — 代理到启动器服务遥控桥。白名单路由，双向 token。（P2：REMOTE_ROUTES 接线）
     const REMOTE_ROUTES = new Set(["/health", "/services", "/services/start", "/services/stop", "/services/log", "/services/task"]);
     if (req.url.split("?")[0].startsWith("/remote")) {
       if (!authed) { return deny(401, "unauthorized"); }
-      // /remote/services/:key/(start|stop|log|task) → 前缀命中 /remote + 段校验
-      const u0 = req.url.split("?")[0];
-      const rm = u0.match(/^\/remote\/services\/[^/]+\/(start|stop|log|task)$/);
-      const simple = u0 === "/remote/health" || u0 === "/remote/services";
-      if (!simple && !rm) { return deny(400, "unknown remote route: " + u0); }
-      const sub = u0.replace(/^\/remote/, "") || "/";
+      // 规范化路径与拼接用同一串（防编码绕过白名单）
+      const norm = normalizePath(req.url.split("?")[0]);
+      if (!norm || !norm.startsWith("/remote")) { return deny(400, "bad path"); }
+      // /remote/services/:key/(start|stop|log|task) → key 段任意，白名单段校验
+      const rm = norm.match(/^\/remote\/services\/[^/]+\/(start|stop|log|task)$/);
+      const simple = norm === "/remote/health" || norm === "/remote/services";
+      if (!simple && !rm) { return deny(400, "unknown remote route: " + norm); }
+      const sub = norm.replace(/^\/remote/, "") || "/";
       const target = `http://127.0.0.1:${remoteBridgePort}${sub}`;
       const headers = {
         Authorization: `Bearer ${token}`,
         "Content-Type": req.headers["content-type"] || "application/json",
       };
       const proxyReq = http.request(target, { method: req.method, headers }, (proxyRes) => {
-        res.writeHead(proxyRes.statusCode || 502, { "Content-Type": "application/json; charset=utf-8" });
+        // P2：透传上游 content-type（/services/log 等返回 text/plain 等非 json）
+        const ctype = proxyRes.headers["content-type"] || "application/json; charset=utf-8";
+        res.writeHead(proxyRes.statusCode || 502, { "Content-Type": ctype });
         proxyRes.pipe(res);
       });
       proxyReq.on("error", (err) => json(res, 502, { error: `remote bridge unreachable: ${err.message}` }));
@@ -683,8 +821,9 @@ function startServer(cfg){
       return;
     }
 
-    // GET /ledgerimg?f=<文件名> — serve a ledger attachment image (from uploadRoot/ledgerimg/)
+    // GET /ledgerimg?f=<文件名> — serve a ledger attachment image (from uploadRoot/ledgerimg/)（P1：需鉴权）
     if (req.method === "GET" && req.url.split("?")[0] === "/ledgerimg"){
+      if (!authed){ return deny(401, "unauthorized"); }
       const u = url(); if (!u) return deny(400, "bad uri");
       let f = decodeFlex(u.searchParams.get("f") || "", "");
       if (!f){ json(res, 404, { error: "no image" }); return; }
@@ -695,7 +834,8 @@ function startServer(cfg){
       try {
         if (fs.statSync(fp).isFile()){
           res.writeHead(200, { "Content-Type": "image/jpeg", "Cache-Control": "max-age=3600" });
-          fs.createReadStream(fp).pipe(res); return;
+          pipeline(fs.createReadStream(fp), res).catch(() => { try { res.end(); } catch {} });
+          return;
         }
       } catch {}
       json(res, 404, { error: "no image" });
@@ -725,14 +865,19 @@ function startServer(cfg){
       const hit = locateMedia(sc, id);
       if (!hit){ json(res, 404, { error: "not found" }); return; }
       if (hit.kind === "image"){
-        const src = hit.thumb || imageThumb(sc, id, hit.file) || hit.file;
-        serveFileRange(req, res, src);
+        if (hit.thumb){ serveFileRange(req, res, hit.thumb); return; }
+        // P1-16：缩略图现为异步生成（execFile + 去重），完成后回图，失败回退原图
+        imageThumb(sc, id, hit.file).then(src => {
+          serveFileRange(req, res, src || hit.file);
+        }).catch(() => serveFileRange(req, res, hit.file));
         return;
       }
-      const vt = videoThumb(sc, id, hit.file);
-      if (!vt){ json(res, 404, { error: "no video frame" }); return; }
-      res.writeHead(200, { "Content-Type": "image/jpeg", "Cache-Control": "max-age=86400" });
-      fs.createReadStream(vt).pipe(res);
+      // P1-16：视频首帧异步抽取，失败回 404
+      videoThumb(sc, id, hit.file).then(vt => {
+        if (!vt){ json(res, 404, { error: "no video frame" }); return; }
+        res.writeHead(200, { "Content-Type": "image/jpeg", "Cache-Control": "max-age=86400" });
+        pipeline(fs.createReadStream(vt), res).catch(() => { try { res.end(); } catch {} });
+      }).catch(() => json(res, 404, { error: "no video frame" }));
       return;
     }
 
@@ -754,6 +899,7 @@ function startServer(cfg){
 
     // GET /monitor-data — polling feed for the monitor window (merges ALL sites)
     if (req.method === "GET" && req.url.split("?")[0] === "/monitor-data"){
+      if (!authed && !hasMonitorCookie(req)){ return deny(401, "unauthorized"); } // P1：监控数据含上传明细，需鉴权（token 或会话 cookie）
       const allReqs = [];
       for (const sc of Object.values(SITES)) {
         try { allReqs.push(...readReq(sc.uploadRoot)); } catch {}
@@ -763,8 +909,9 @@ function startServer(cfg){
       return;
     }
 
-    // GET /process — 一键处理（分类/压缩/归位/配文/构建），后台异步跑 tools/process-uploads.js
-    if (req.method === "GET" && req.url.split("?")[0] === "/process"){
+    // /process — 一键处理（分类/压缩/归位/配文/构建），后台异步跑 tools/process-uploads.js（P0-4：仅 POST）
+    if (req.url.split("?")[0] === "/process"){
+      if (req.method !== "POST"){ return deny(405, "method not allowed, use POST"); }
       if (!authed){ return deny(401, "unauthorized"); }
       if (procRunning){ json(res, 200, { ok: false, running: true, msg: "上一轮处理还没结束" }); return; }
       const pj = path.join(path.resolve(__dirname, "..", ".."), "tools", "process-uploads.js");
@@ -812,8 +959,9 @@ function startServer(cfg){
       return;
     }
 
-    // GET /polish — 一键润色：把带 #draft 标记的本地草稿交给云端模型改写，后台异步跑 tools/ai-caption.js --polish
-    if (req.method === "GET" && req.url.split("?")[0] === "/polish"){
+    // /polish — 一键润色：把带 #draft 标记的本地草稿交给云端模型改写，后台异步跑 tools/ai-caption.js --polish（P0-4：仅 POST）
+    if (req.url.split("?")[0] === "/polish"){
+      if (req.method !== "POST"){ return deny(405, "method not allowed, use POST"); }
       if (!authed){ return deny(401, "unauthorized"); }
       if (polishRunning){ json(res, 200, { ok: false, running: true, msg: "上一轮润色还没结束" }); return; }
       const pj = path.join(path.resolve(__dirname, "..", ".."), "tools", "ai-caption.js");
@@ -868,9 +1016,13 @@ function startServer(cfg){
       return;
     }
 
-    // GET /monitor — the desktop 监控窗 page
+    // GET /monitor — the desktop 监控窗 page（P2：仅本机 + 鉴权；下发会话 cookie 供页面轮询）
     if (req.method === "GET" && req.url.split("?")[0] === "/monitor"){
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      if (!isLoopback(req.socket.remoteAddress)){ return deny(403, "monitor is loopback-only"); }
+      if (!authed && !hasMonitorCookie(req)){ return deny(401, "unauthorized"); }
+      const mh = { "Content-Type": "text/html; charset=utf-8" };
+      if (monitorCookieVal) mh["Set-Cookie"] = MONITOR_COOKIE + "=" + monitorCookieVal + "; Path=/; HttpOnly; SameSite=Strict";
+      res.writeHead(200, mh);
       res.end(MONITOR_HTML);
       return;
     }
@@ -1032,28 +1184,48 @@ function startServer(cfg){
       const fname = `${id}_${safeName(name)}`;
       const total = parseInt(req.headers["content-length"] || "0", 10);
       trackStart(id, name, total, sc.name);
-      const chunks = []; let size = 0, tooBig = false;
+      const outPath = path.join(sc.uploadRoot, fname);
+      // P1-14：流式落盘（不再整包缓存内存）；超限立即断连并清理半成品
+      const ws = fs.createWriteStream(outPath);
+      let size = 0, tooBig = false, settled = false;
+      const fail413 = () => {
+        tooBig = true;
+        try { res.writeHead(413, { "Content-Type": "application/json" }); res.end('{"error":"too large"}'); } catch {}
+        try { ws.close(); } catch {}
+        try { fs.unlinkSync(outPath); } catch {}
+        inflight.delete(id);
+        try { req.destroy(); } catch {}
+      };
+      ws.on("error", (e) => {
+        if (settled) return; settled = true;
+        inflight.delete(id);
+        json(res, 500, { error: String(e) });
+        try { req.destroy(); } catch {}
+      });
       req.on("data", c => {
         if (tooBig) return;
         size += c.length; trackAdd(id, c.length);
-        if (size > maxRaw){
-          tooBig = true;
-          res.writeHead(413, { "Content-Type": "application/json" }); res.end('{"error":"too large"}');
-          chunks.length = 0; inflight.delete(id);
-        } else { chunks.push(c); }
+        if (size > maxRaw){ fail413(); return; }
+        ws.write(c);
       });
       req.on("end", () => {
-        if (tooBig) return;
-        const buf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
-        try {
-          fs.writeFileSync(path.join(sc.uploadRoot, fname), buf);
-          appendInbox(sc.uploadRoot, { id, file: fname, origName, name, tag, ts: id, status: "pending", site: sc.key, ...(cover ? { cover: true } : {}) });
-          trackDone(id, name, tag, buf.length, sc.name);
-          json(res, 200, { ok: true, id });
-        } catch (e){
-          inflight.delete(id);
-          json(res, 500, { error: String(e) });
-        }
+        if (tooBig || settled) return;
+        settled = true;
+        ws.end(() => {
+          try {
+            appendInbox(sc.uploadRoot, { id, file: fname, origName, name, tag, ts: id, status: "pending", site: sc.key, ...(cover ? { cover: true } : {}) });
+            trackDone(id, name, tag, size, sc.name);
+            json(res, 200, { ok: true, id });
+          } catch (e){
+            inflight.delete(id);
+            json(res, 500, { error: String(e) });
+          }
+        });
+      });
+      req.on("error", () => {
+        if (tooBig || settled) return; settled = true;
+        try { ws.close(); } catch {}
+        inflight.delete(id);
       });
       return;
     }
@@ -1148,7 +1320,13 @@ function startServer(cfg){
       if (!r.ok){ return json(res, 500, { error: r.error }); }
       const idx = r.arr.findIndex(e => e.id === id);
       if (idx < 0){ return json(res, 404, { error: "not found" }); }
-      try { fs.unlinkSync(path.join(sc.uploadRoot, r.arr[idx].file)); } catch {}
+      // P1-12：删除前 realpath 前缀校验（inbox 里的 file 字段必须是 uploadRoot 内文件）
+      try {
+        const realBase = fs.realpathSync(sc.uploadRoot);
+        const realFp = fs.realpathSync(path.join(sc.uploadRoot, r.arr[idx].file));
+        if (realFp !== realBase && !realFp.startsWith(realBase + path.sep)){ return deny(400, "bad path"); }
+        fs.unlinkSync(realFp);
+      } catch {}
       r.arr.splice(idx, 1);
       writeInbox(sc.uploadRoot, r.arr);
       const ri = recent.findIndex(x => x.id === id); if (ri >= 0) recent.splice(ri, 1);
@@ -1178,6 +1356,7 @@ function startServer(cfg){
     // App 端 body.contentLength() = -1 → 进度回调永不触发，进度条一直停在 0。
     // 同时支持 Range（断点/拖动）与 .apk 的正确 MIME。
     if (req.method === "GET" && req.url.split("?")[0].startsWith("/download/")){
+      if (!authed){ return deny(401, "unauthorized"); } // P1：安装包下载需鉴权
       const u0 = req.url.split("?")[0];
       let rel;
       try { rel = decodeFlex(u0.slice("/download/".length), null); } catch { return deny(400, "bad uri"); }
@@ -1209,7 +1388,7 @@ function startServer(cfg){
         try { size = fs.statSync(fp).size; } catch { return json(res, 404, { error: "not found" }); }
         // no-cache：手机浏览器很容易把旧 app.js 缓住，改了代码却看不到效果
         res.writeHead(200, { "Content-Type": types[ext] || "application/octet-stream", "Content-Length": size, "Cache-Control": "no-cache, must-revalidate" });
-        fs.createReadStream(fp).pipe(res);
+        pipeline(fs.createReadStream(fp), res).catch(() => { try { res.end(); } catch {} });
         return;
       }
       json(res, 404, { error: "not found" });
@@ -1217,7 +1396,18 @@ function startServer(cfg){
     }
 
     return deny(405, "method not allowed");
+    } catch (e) {
+      console.error("[bridge] handler error:", e && e.stack || e);
+      try { req.resume(); } catch {}
+      json(res, 500, { error: "internal error" });
+    }
   });
+  // P1 稳定性：兜底进程级异常，代理 502 / 畸形请求都不许杀进程
+  if (!process.__bridgeCrashGuards){
+    process.__bridgeCrashGuards = true;
+    process.on("uncaughtException", (e) => { console.error("[bridge] uncaught:", e && e.stack || e); });
+    process.on("unhandledRejection", (r) => { console.error("[bridge] unhandled rejection:", r && r.stack || r); });
+  }
   srv.listen(bindPort);
   return srv;
 }
