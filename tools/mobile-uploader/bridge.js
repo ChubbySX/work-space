@@ -499,6 +499,16 @@ function startServer(cfg){
   const defaultSiteKey = cfg.defaultSite || Object.keys(SITES)[0];
   // ai-assistant 远程桥端口（测试可用 ASSISTANT_BRIDGE_PORT 或 cfg.assistantBridgePort 覆盖）
   const assistantBridgePort = Number(process.env.ASSISTANT_BRIDGE_PORT || cfg.assistantBridgePort || 8392);
+  // 安全批：两服务 token 独立——/assistant/* 代理转发的是 ai-assistant 自己的 token，
+  // 优先级：ASSISTANT_TOKEN 环境变量 > cfg.assistantToken > 读 ai-assistant/config.json remote.token > 回退桥 token（兼容旧部署）
+  let assistantToken = process.env.ASSISTANT_TOKEN || cfg.assistantToken || "";
+  if (!assistantToken) {
+    try {
+      const aCfg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "..", "ai-assistant", "config.json"), "utf8"));
+      assistantToken = String((aCfg && aCfg.remote && aCfg.remote.token) || "");
+    } catch { /* 读不到就回退桥 token */ }
+  }
+  if (!assistantToken) assistantToken = token;
   // 服务遥控桥端口（启动器 remote-bridge.js；测试可 REMOTE_BRIDGE_PORT 或 cfg.remoteBridgePort 覆盖）
   const remoteBridgePort = Number(process.env.REMOTE_BRIDGE_PORT || cfg.remoteBridgePort || 8393);
   // 条件加载记账引擎（缺失不影响照片上传功能）
@@ -779,7 +789,7 @@ function startServer(cfg){
       const qs = qIdx >= 0 ? req.url.slice(qIdx) : "";
       const target = `http://127.0.0.1:${assistantBridgePort}${sub}${qs}`;
       const headers = {
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${assistantToken}`,
         "Content-Type": req.headers["content-type"] || "application/json",
       };
       const proxyReq = http.request(target, { method: req.method, headers }, (proxyRes) => {
