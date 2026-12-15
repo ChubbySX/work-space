@@ -1,6 +1,6 @@
 {
-  "versionCode": 43,
-  "versionName": "1.9.1",
-  "note": "v1.9.1 通信链路与 App 架构自检修复（66 条全量落地）：①桥接安全：token 轮换并拆分两服务（8390/8392 互不通用）、/info 不再回显 token、写操作改 POST、敏感路由 authed、?t= 仅白名单、realpath 路径校验、流式落盘、进程级兜底②App 通信层：全链路错误不再被 catch 抹平、读超时收紧、legacy 回退删除、ApiClient 单例化、路径段空格编码修复、设置页连接测试走鉴权路由③生命周期与存储：语音队列进程级解耦、启动竞态串行化、全量重绘清 walletCards/pendingVoiceMap、上传队列 JSON 持久化、站点缓存并发安全+时钟跳变保护。⚠ token 已轮换：旧版 App 需在设置页重新填写新 token",
-  "updated": "2026-12-14"
+  "versionCode": 44,
+  "versionName": "1.9.2",
+  "note": "v1.9.2 修复（BUG-7）：v1.9.1 安全批给 /download/* 整体加了鉴权并轮换 token，导致手机上的旧版本 App（v1.8.x）拉版本清单得 401，「检查更新」静默失败、永远收不到新版本提示。现改为版本清单与安装包两个固定文件免鉴权（其余下载仍需 token），旧版本可正常自升级。",
+  "updated": "2026-12-15"
 }

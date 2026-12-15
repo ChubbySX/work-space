@@ -627,6 +627,9 @@ function startServer(cfg){
 
   // ?t=<token> 只允许在浏览器播放场景（系统播放器/浏览器无法加 Authorization 头）
   const T_ROUTE_WHITELIST = new Set(["/voice", "/mediafile"]);
+  // v1.9.2（BUG-7）：/download/* 里免鉴权的**固定文件**（相对 app/download 的 posix 路径）。
+  // 只放这两个：版本清单 + 安装包本体。缺了它们，token 一换，旧版 App 就再也升不上来。
+  const PUBLIC_DOWNLOAD = new Set(["app-version.json", "上传器.apk"]);
   // P1：路径规范化（统一解码一次、折叠 //）——白名单校验与拼接用同一规范化串，防双编码绕过
   function normalizePath(raw){
     let p;
@@ -1366,7 +1369,6 @@ function startServer(cfg){
     // App 端 body.contentLength() = -1 → 进度回调永不触发，进度条一直停在 0。
     // 同时支持 Range（断点/拖动）与 .apk 的正确 MIME。
     if (req.method === "GET" && req.url.split("?")[0].startsWith("/download/")){
-      if (!authed){ return deny(401, "unauthorized"); } // P1：安装包下载需鉴权
       const u0 = req.url.split("?")[0];
       let rel;
       try { rel = decodeFlex(u0.slice("/download/".length), null); } catch { return deny(400, "bad uri"); }
@@ -1374,6 +1376,13 @@ function startServer(cfg){
       const dlDir = path.join(__dirname, "app", "download");
       const fp = path.resolve(dlDir, rel);
       if (fp !== dlDir && !fp.startsWith(dlDir + path.sep)){ return deny(400, "bad path"); }
+      // v1.9.2（BUG-7）：安装包与版本清单必须**免鉴权**——这是老版本 App 唯一的自升级通道。
+      // c8e862d 安全批给整个 /download/* 加了 authed，却漏了这一点：v1.9.1 轮换 token 后，
+      // 手机上的 v1.8.0 拿着旧 token 拉 app-version.json 得 401 → 检查更新静默失败、
+      // 永远收不到新版本提示，等于把自己锁死在旧版。故改为按**已解析的真实路径**放行
+      // 这两个固定文件，其余下载路径仍需 authed（真实路径比对天然免疫 ../ 与编码绕过）。
+      const pubDl = PUBLIC_DOWNLOAD.has(path.relative(dlDir, fp).split(path.sep).join("/"));
+      if (!pubDl && !authed){ return deny(401, "unauthorized"); }
       serveFileRange(req, res, fp);
       return;
     }
