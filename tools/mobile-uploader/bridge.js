@@ -779,7 +779,8 @@ function startServer(cfg){
     }
 
     // /assistant/* — 代理到 ai-assistant 远程桥。白名单路由，双向 token。
-    const ASSISTANT_ROUTES = new Set(["/health", "/today", "/ask", "/control", "/listen", "/reminders", "/results", "/chat-export", "/history", "/wallet", "/wallet/transfer", "/wallet/hongbao", "/wallet/hongbao/action", "/wallet/spend", "/tts", "/tts/status", "/voice", "/llm-config"]);
+    // v1.9.5 需求⑦：/chat-export 已删除（打包聊天记录功能下线，聊天记录电脑端有备份）
+    const ASSISTANT_ROUTES = new Set(["/health", "/today", "/ask", "/control", "/listen", "/reminders", "/results", "/history", "/wallet", "/wallet/transfer", "/wallet/hongbao", "/wallet/hongbao/action", "/wallet/spend", "/tts", "/tts/status", "/voice", "/llm-config"]);
     if (req.url.split("?")[0].startsWith("/assistant")) {
       if (!authed) { return deny(401, "unauthorized"); }
       // P1：规范化路径与拼接用同一串（防 %2F/%2e 编码绕过白名单）
