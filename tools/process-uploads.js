@@ -147,7 +147,19 @@ function main() {
     // ① 分类
     const tag = (it.tag || "").trim();
     let target; // {kind:'daily'|'video'|'image', dir, album}
-    if (tag && tag !== "日常" && tag !== "作品") {
+    // v2.0.0 #11：App 端在上传时就指定了目标目录（如 photos/2026-12/）→ 直接照办，
+    // 不再走关键词分类。目录名就是相册名，与手机端「目标目录」输入框一一对应。
+    const appDir = (it.dir || "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (appDir) {
+      // 只允许字母数字、中文、下划线与连字符，杜绝 ../ 之类越界写法
+      const safe = appDir.split("/").filter(Boolean);
+      if (safe.some(s => !/^[A-Za-z0-9\u4e00-\u9fa5_\-]+$/.test(s))) {
+        out.failed.push({ name: it.name || it.id, error: "目标目录名非法: " + appDir });
+        continue;
+      }
+      const leaf = safe[safe.length - 1];
+      target = { kind: "daily", dir: path.join(CONTENT, "daily", leaf), album: leaf };
+    } else if (tag && tag !== "日常" && tag !== "作品") {
       target = { kind: "daily", dir: path.join(CONTENT, "daily", tag) };
     } else if (tag === "作品") {
       target = isVideo

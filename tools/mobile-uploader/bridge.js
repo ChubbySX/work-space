@@ -19,6 +19,8 @@ const http = require("http"), fs = require("fs"), path = require("path"), crypto
 const cp = require("child_process");
 const net = require("net");
 const { pipeline } = require("stream/promises"); // P1-15：stream.pipeline 替代 .pipe（流错误不再悬挂/漏清理）
+// v2.0.0 #10 重复文件拦截：内容指纹（前 1 MB + 总长，与 App 端 Kotlin 实现逐字节一致）
+const { HEAD_BYTES, fingerprintOfBuffer, fingerprintOfFile } = require("./fingerprint");
 
 const MAX_BODY = 12 * 1024 * 1024;   // base64 cap (legacy path)
 const MAX_RAW  = 200 * 1024 * 1024;  // raw cap (videos OK)
@@ -533,6 +535,51 @@ function startServer(cfg){
     return opReport;
   }
 
+  // ---- v2.0.0 #10 重复文件拦截：已上传文件的指纹索引 ----
+  // 存在 <uploadRoot>/_fingerprints.json：{ "<指纹>": { file, name, ts } }
+  // 上传落盘后记一笔；首次请求索引时若文件不存在，就用现存的 inbox 条目回填一遍
+  // （老数据没有指纹，只能尽力算：只对仍在 uploadRoot 里的文件算，算不出就跳过）。
+  function fpIndexPath(root){ return path.join(root, "_fingerprints.json"); }
+  function readFpIndex(root){
+    try {
+      const j = JSON.parse(fs.readFileSync(fpIndexPath(root), "utf8"));
+      return (j && typeof j === "object" && !Array.isArray(j)) ? j : {};
+    } catch { return {}; }
+  }
+  function writeFpIndex(root, idx){
+    try { fs.writeFileSync(fpIndexPath(root), JSON.stringify(idx), "utf8"); } catch (e) { /* 写失败不影响上传 */ }
+  }
+  function recordFingerprint(root, fp, file, name){
+    if (!fp) return;
+    const idx = readFpIndex(root);
+    if (idx[fp]) return; // 已经记过，不覆盖原记录
+    idx[fp] = { file, name: name || file, ts: Date.now() };
+    writeFpIndex(root, idx);
+  }
+  /**
+   * 取某站的完整指纹集合。索引为空且 inbox 有内容时先回填一次（每进程每站只做一次），
+   * 回填是 IO 密集的，所以只在第一次请求时跑。
+   */
+  const fpBackfillDone = new Set();
+  async function ensureFpIndex(root){
+    const idx = readFpIndex(root);
+    if (Object.keys(idx).length > 0 || fpBackfillDone.has(root)) return idx;
+    fpBackfillDone.add(root);
+    const r = readInbox(root);
+    if (!r.ok) return idx;
+    for (const e of r.arr) {
+      if (!e || !e.file) continue;
+      const fp = path.join(root, e.file);
+      if (!isFile(fp)) continue;
+      try {
+        const f = await fingerprintOfFile(fp);
+        idx[f] = { file: e.file, name: e.origName || e.name || e.file, ts: Date.now() };
+      } catch { /* 单个文件算不出就跳过，不影响其余 */ }
+    }
+    writeFpIndex(root, idx);
+    return idx;
+  }
+
   // 手机自动发布：node tools/auto-publish.js --repo <siteRoot>（无人值守，失败不回滚）
   function runPublish(repo, srcTail){
     // 测试隔离：单元测试只验证 /publish-status 的字段与状态流转，不该真的 build + git push
@@ -780,14 +827,18 @@ function startServer(cfg){
 
     // /assistant/* — 代理到 ai-assistant 远程桥。白名单路由，双向 token。
     // v1.9.5 需求⑦：/chat-export 已删除（打包聊天记录功能下线，聊天记录电脑端有备份）
-    const ASSISTANT_ROUTES = new Set(["/health", "/today", "/ask", "/control", "/listen", "/reminders", "/results", "/history", "/wallet", "/wallet/transfer", "/wallet/hongbao", "/wallet/hongbao/action", "/wallet/spend", "/tts", "/tts/status", "/voice", "/llm-config"]);
+    const ASSISTANT_ROUTES = new Set(["/health", "/today", "/ask", "/control", "/listen", "/reminders", "/results", "/history", "/wallet", "/wallet/transfer", "/wallet/hongbao", "/wallet/hongbao/action", "/wallet/spend", "/tts", "/tts/status", "/voice", "/llm-config",
+      // v2.0.0 #14：记忆库可视化（/facts/<id> 走下面的带参白名单正则）
+      "/facts"]);
+    // v2.0.0 #14：只有纯数字 id 才放行，避免 /facts/../xxx 这类越界写法混进来
+    const FACT_ID_RE = /^\/facts\/\d+$/;
     if (req.url.split("?")[0].startsWith("/assistant")) {
       if (!authed) { return deny(401, "unauthorized"); }
       // P1：规范化路径与拼接用同一串（防 %2F/%2e 编码绕过白名单）
       const norm = normalizePath(req.url.split("?")[0]);
       if (!norm || !norm.startsWith("/assistant")) { return deny(400, "bad path"); }
       const sub = norm === "/assistant" ? "/" : norm.slice("/assistant".length);
-      if (!ASSISTANT_ROUTES.has(sub)) { return deny(400, "unknown assistant route: " + sub); }
+      if (!ASSISTANT_ROUTES.has(sub) && !FACT_ID_RE.test(sub)) { return deny(400, "unknown assistant route: " + sub); }
       // query string 要原样透传（/results?since=、/reminders?since= 都是增量拉取的关键参数）
       const qIdx = req.url.indexOf("?");
       const qs = qIdx >= 0 ? req.url.slice(qIdx) : "";
@@ -892,6 +943,182 @@ function startServer(cfg){
         res.writeHead(200, { "Content-Type": "image/jpeg", "Cache-Control": "max-age=86400" });
         pipeline(fs.createReadStream(vt), res).catch(() => { try { res.end(); } catch {} });
       }).catch(() => json(res, 404, { error: "no video frame" }));
+      return;
+    }
+
+    // POST /visit — v2.0.0 #13：站点访客的**每周汇总**上报（js/visit.js 调用）
+    // 访客侧本地攒 7 天才发一次，所以这里收到的是一批天粒度数据，不是逐次点击。
+    // 免 token：访客的浏览器没有你的 token；但只接受结构化的小体积汇总，且限速。
+    if (req.method === "POST" && req.url.split("?")[0] === "/visit"){
+      let body = "", tooBig = false;
+      req.on("data", c => {
+        if (tooBig) return;
+        body += c;
+        if (body.length > 64 * 1024){ tooBig = true; try { res.writeHead(413); res.end(); } catch {} body = ""; }
+      });
+      req.on("end", () => {
+        if (tooBig) return;
+        let j;
+        try { j = JSON.parse(body); } catch { return json(res, 400, { error: "bad json" }); }
+        const days = j && j.days;
+        if (!days || typeof days !== "object") return json(res, 400, { error: "missing days" });
+        // 只收形如 2026-12-17 的键、且 hits/pages 是数字
+        const clean = {};
+        let total = 0;
+        for (const [day, v] of Object.entries(days)) {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+          const hits = Math.max(0, Math.min(1e6, Number(v && v.hits) || 0));
+          if (!hits) continue;
+          const pages = {};
+          const src = (v && v.pages) || {};
+          for (const [p, n] of Object.entries(src)) {
+            if (typeof p !== "string" || p.length > 200) continue;
+            const c2 = Math.max(0, Math.min(1e6, Number(n) || 0));
+            if (c2) pages[p] = c2;
+          }
+          clean[day] = { hits, pages };
+          total += hits;
+        }
+        if (!total) return json(res, 200, { ok: true, saved: 0 });
+        const sc = (j.site && SITES[j.site]) ? SITES[j.site] : SITES[defaultSiteKey];
+        try {
+          fs.mkdirSync(sc.uploadRoot, { recursive: true });
+          fs.appendFileSync(path.join(sc.uploadRoot, "_visits.jsonl"),
+            JSON.stringify({ site: sc.key, at: new Date().toISOString(), days: clean }) + "\n", "utf8");
+        } catch (e) {
+          return json(res, 500, { error: String(e && e.message || e) });
+        }
+        json(res, 200, { ok: true, saved: total, days: Object.keys(clean).length });
+      });
+      return;
+    }
+
+    // GET /visit-stats?site=<key>&range=7d|30d|today — v2.0.0 #13：读回访问小报
+    if (req.method === "GET" && req.url.split("?")[0] === "/visit-stats"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      const u = url();
+      const range = (u && u.searchParams.get("range")) || "7d";
+      const file = path.join(sc.uploadRoot, "_visits.jsonl");
+      const byDay = {};
+      const byPage = {};
+      let lines = 0;
+      try {
+        const raw = fs.readFileSync(file, "utf8");
+        for (const line of raw.split(/\r?\n/)) {
+          if (!line.trim()) continue;
+          lines++;
+          let rec;
+          try { rec = JSON.parse(line); } catch { continue; }
+          if (!rec || !rec.days) continue;
+          for (const [day, v] of Object.entries(rec.days)) {
+            if (!byDay[day]) byDay[day] = 0;
+            byDay[day] += Number(v.hits) || 0;
+            const pages = v.pages || {};
+            for (const [p, n] of Object.entries(pages)) {
+              byPage[p] = (byPage[p] || 0) + (Number(n) || 0);
+            }
+          }
+        }
+      } catch { /* 还没有数据 */ }
+      // 时间范围过滤
+      const pad = (n) => String(n).padStart(2, "0");
+      const dayKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      const todayStr = dayKey(new Date());
+      const daysBack = range === "today" ? 0 : (range === "30d" ? 29 : 6);
+      const keep = new Set();
+      for (let i = 0; i <= daysBack; i++) {
+        const d = new Date(); d.setDate(d.getDate() - i);
+        keep.add(dayKey(d));
+      }
+      const series = Object.keys(byDay).filter(d => keep.has(d)).sort()
+        .map(d => ({ day: d, hits: byDay[d] }));
+      const totalHits = series.reduce((s, x) => s + x.hits, 0);
+      // 上一周期（同长度、紧挨着）用于算涨跌
+      let prevHits = 0;
+      for (let i = daysBack + 1; i <= daysBack * 2 + 1; i++) {
+        const d = new Date(); d.setDate(d.getDate() - i);
+        prevHits += byDay[dayKey(d)] || 0;
+      }
+      const topPages = Object.entries(byPage).sort((a, b) => b[1] - a[1]).slice(0, 10)
+        .map(([p, n]) => ({ path: p, hits: n }));
+      const changePct = prevHits > 0 ? Math.round(((totalHits - prevHits) / prevHits) * 100) : null;
+      json(res, 200, {
+        ok: true, site: sc.key, siteName: sc.name, range, today: todayStr,
+        total: totalHits, prev: prevHits, changePct,
+        series, topPages, reports: lines, updatedAt: new Date().toISOString()
+      });
+      return;
+    }
+
+    // POST /publish-preview?site=<key> — v2.0.0 #12：发布前本地预览
+    // 只读 git，不写文件、不提交：列出「这次发布会带上哪些改动」。
+    if (req.method === "POST" && req.url.split("?")[0] === "/publish-preview"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      const repo = sc.siteRoot;
+      const run = (args) => {
+        try {
+          return cp.execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", timeout: 15000, windowsHide: true });
+        } catch (e) {
+          // git 返回非 0 时 stdout 仍可能是有效内容（如 diff --exit-code）
+          return (e && typeof e.stdout === "string") ? e.stdout : null;
+        }
+      };
+      const status = run(["status", "--porcelain"]);
+      if (status == null) return json(res, 500, { ok: false, error: "读取 git 状态失败（站点目录可能不是仓库）" });
+      const files = [];
+      let add = 0, mod = 0, del = 0;
+      for (const line of status.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        const xy = line.slice(0, 2);
+        // 重命名行格式 "R  old -> new"，取箭头后面的新名
+        let p = line.slice(3).trim();
+        const arrow = p.indexOf(" -> ");
+        if (arrow >= 0) p = p.slice(arrow + 4);
+        p = p.replace(/^"|"$/g, "");
+        const untracked = xy === "??";
+        const deleted = xy.includes("D");
+        if (untracked) add++; else if (deleted) del++; else mod++;
+        let size = null;
+        try { const st = fs.statSync(path.join(repo, p)); if (st.isFile()) size = st.size; } catch {}
+        files.push({ path: p, kind: untracked ? "add" : (deleted ? "del" : "mod"), size });
+      }
+      const lastCommit = (() => {
+        const out = run(["log", "-1", "--format=%h|%ad|%s", "--date=format:%Y-%m-%d %H:%M"]);
+        if (!out) return null;
+        const [hash, at, ...rest] = out.trim().split("|");
+        return { hash, at, subject: rest.join("|") };
+      })();
+      const branch = (run(["rev-parse", "--abbrev-ref", "HEAD"]) || "").trim() || null;
+      json(res, 200, {
+        ok: true,
+        site: sc.key,
+        siteName: sc.name,
+        branch,
+        total: files.length,
+        add, mod, del,
+        files: files.slice(0, 100),
+        truncated: files.length > 100,
+        lastCommit,
+        at: new Date().toISOString()
+      });
+      return;
+    }
+
+    // GET /uploaded-index?site=<key> — v2.0.0 #10：已上传文件指纹集合
+    // App 选完文件后拿这个集合比对，判为已存在的直接标灰跳过，省流量也省网站空间。
+    if (req.method === "GET" && req.url.split("?")[0] === "/uploaded-index"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      // 首次调用可能要先回填索引（IO 密集），用 then 而不是 await：
+      // 这个 handler 是普通同步函数，不能出现 await
+      ensureFpIndex(sc.uploadRoot).then(idx => {
+        // 只回指纹列表（key 数组），元信息对 App 没用，省流量
+        json(res, 200, { fps: Object.keys(idx), count: Object.keys(idx).length, site: sc.key });
+      }).catch(e => {
+        json(res, 500, { error: String(e && e.message || e) });
+      });
       return;
     }
 
@@ -1179,6 +1406,8 @@ function startServer(cfg){
           fs.writeFileSync(path.join(sc.uploadRoot, fname), buf);
           appendInbox(sc.uploadRoot, { id, file: fname, origName: j.origName || j.name, name: j.name, tag: j.tag || "日常", ts: id, status: "pending", site: sc.key, ...(j.cover ? { cover: true } : {}) });
           trackDone(id, j.name, j.tag || "日常", buf.length, sc.name);
+          // v2.0.0 #10：这条是 legacy 路径（≤12MB），内存里就是全文，直接算指纹
+          try { recordFingerprint(sc.uploadRoot, fingerprintOfBuffer(buf), fname, j.origName || j.name); } catch {}
           json(res, 200, { ok: true, id });
         } catch (e){ json(res, 500, { error: String(e) }); }
       });
@@ -1193,6 +1422,9 @@ function startServer(cfg){
       const tag = u.searchParams.get("tag") || "日常";
       const origName = u.searchParams.get("origName") || name;
       const cover = u.searchParams.get("cover") === "1";
+      // v2.0.0 #11：App 端选的「目标目录」（如 photos/2026-12/）。
+      // 留空表示交给 process-uploads.js 按 tag/关键词自动分类。
+      const dir = (u.searchParams.get("dir") || "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
       const sc = resolveSite(req);
       const id = tsId() + "_" + crypto.randomBytes(3).toString("hex");
       const fname = `${id}_${safeName(name)}`;
@@ -1202,6 +1434,8 @@ function startServer(cfg){
       // P1-14：流式落盘（不再整包缓存内存）；超限立即断连并清理半成品
       const ws = fs.createWriteStream(outPath);
       let size = 0, tooBig = false, settled = false;
+      // v2.0.0 #10：只留前 1 MB 算指纹（大视频不整读内存）
+      let headBuf = Buffer.alloc(0);
       const fail413 = () => {
         tooBig = true;
         try { res.writeHead(413, { "Content-Type": "application/json" }); res.end('{"error":"too large"}'); } catch {}
@@ -1220,6 +1454,11 @@ function startServer(cfg){
         if (tooBig) return;
         size += c.length; trackAdd(id, c.length);
         if (size > maxRaw){ fail413(); return; }
+        // v2.0.0 #10：顺手留一份「前 1 MB」用于算指纹（大文件不整读内存）
+        if (headBuf.length < HEAD_BYTES) {
+          const need = HEAD_BYTES - headBuf.length;
+          headBuf = Buffer.concat([headBuf, c.length > need ? c.subarray(0, need) : c]);
+        }
         ws.write(c);
       });
       req.on("end", () => {
@@ -1227,8 +1466,10 @@ function startServer(cfg){
         settled = true;
         ws.end(() => {
           try {
-            appendInbox(sc.uploadRoot, { id, file: fname, origName, name, tag, ts: id, status: "pending", site: sc.key, ...(cover ? { cover: true } : {}) });
+            appendInbox(sc.uploadRoot, { id, file: fname, origName, name, tag, ts: id, status: "pending", site: sc.key, ...(dir ? { dir } : {}), ...(cover ? { cover: true } : {}) });
             trackDone(id, name, tag, size, sc.name);
+            // v2.0.0 #10：记下这次上传的指纹，下次同一个文件就能被拦下
+            try { recordFingerprint(sc.uploadRoot, fingerprintOfBuffer(headBuf, size), fname, origName || name); } catch {}
             json(res, 200, { ok: true, id });
           } catch (e){
             inflight.delete(id);
