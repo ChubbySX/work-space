@@ -25,10 +25,16 @@
   // 想强制指定就填完整地址，例如 "http://100.64.0.5:8390"。
   var BRIDGE = "";
 
+  // v2.0.0 自检修复：原先只在 location.port === "8390" 时才算「在桥接上打开」，
+  // 部署到 GitHub Pages 后一个请求都不发，/visit-stats 永远是 0（实测 total:0）。
+  // 现在多一条路：页面里若有 window.__MU_BRIDGE__（构建时注入你电脑的地址）就用它。
+  // 两者都没有仍然不发——绝不猜地址，也不往第三方泄漏访问数据。
   function bridgeBase() {
     if (BRIDGE) return BRIDGE.replace(/\/+$/, "");
     // 桥接默认端口；只有同源且端口对得上才认为是「在桥接上打开」
     if (location.port === "8390") return location.origin;
+    var inj = window.__MU_BRIDGE__;
+    if (typeof inj === "string" && /^https?:\/\//.test(inj)) return inj.replace(/\/+$/, "");
     return "";
   }
 

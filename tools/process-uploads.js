@@ -158,7 +158,15 @@ function main() {
         continue;
       }
       const leaf = safe[safe.length - 1];
-      target = { kind: "daily", dir: path.join(CONTENT, "daily", leaf), album: leaf };
+      // v2.0.0 自检修复：App 建议的是 photos/2026-12/ 与 videos/2026-12/ 两种路径，
+      // 原先一律取叶子段当相册名，会把两者折叠进同一个 content/daily/2026-12/。
+      // 而 build.js 的 scanDaily() 对子目录只收图片（IMG_EXT），视频放子目录里永远不会被扫到。
+      // 所以：photos/* 才建子相册；videos/* 落到 daily 根目录，交给 scanDaily 的视频分支处理。
+      if (isVideo) {
+        target = { kind: "daily", dir: path.join(CONTENT, "daily") };
+      } else {
+        target = { kind: "daily", dir: path.join(CONTENT, "daily", leaf), album: leaf };
+      }
     } else if (tag && tag !== "日常" && tag !== "作品") {
       target = { kind: "daily", dir: path.join(CONTENT, "daily", tag) };
     } else if (tag === "作品") {

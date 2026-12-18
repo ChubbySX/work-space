@@ -536,9 +536,12 @@ function startServer(cfg){
   }
 
   // ---- v2.0.0 #10 重复文件拦截：已上传文件的指纹索引 ----
-  // 存在 <uploadRoot>/_fingerprints.json：{ "<指纹>": { file, name, ts } }
-  // 上传落盘后记一笔；首次请求索引时若文件不存在，就用现存的 inbox 条目回填一遍
-  // （老数据没有指纹，只能尽力算：只对仍在 uploadRoot 里的文件算，算不出就跳过）。
+  // 存在 <uploadRoot>/_fingerprints.json：{ "<指纹>": { file, name, ts, onSite } }
+  //
+  // v2.0.0 自检修复：原先上传落盘就记一笔，App 拿这个索引判重，于是「传上去了但还没
+  // process-uploads 处理 / 还没发布」的文件也会被判成「已存在·跳过」，形成死锁——
+  // 用户只能点「强制全传」。索引该记的是「已经上线」，不是「传过」。
+  // 现在每条带 onSite 标记：上传时 false，处理完成后由 syncFpOnSite() 翻成 true。
   function fpIndexPath(root){ return path.join(root, "_fingerprints.json"); }
   function readFpIndex(root){
     try {
@@ -552,9 +555,36 @@ function startServer(cfg){
   function recordFingerprint(root, fp, file, name){
     if (!fp) return;
     const idx = readFpIndex(root);
-    if (idx[fp]) return; // 已经记过，不覆盖原记录
-    idx[fp] = { file, name: name || file, ts: Date.now() };
+    const old = idx[fp];
+    if (old){
+      // 已经记过：保留原 ts，但 onSite 有可能后来被翻成 true，不能被 false 覆盖回去
+      idx[fp] = { file: old.file || file, name: old.name || name || file, ts: old.ts || Date.now(), onSite: !!old.onSite };
+    } else {
+      idx[fp] = { file, name: name || file, ts: Date.now(), onSite: false };
+    }
     writeFpIndex(root, idx);
+  }
+  /**
+   * 把「已经处理完成」的指纹翻成 onSite=true。
+   * 判定依据是 inbox 里该文件的 status==="processed"（process-uploads.js 归位成功后写的）。
+   * 返回最新的索引对象。IO 很轻（只读两个 json），每次 /uploaded-index 都跑一次也不心疼。
+   */
+  function syncFpOnSite(root){
+    const idx = readFpIndex(root);
+    const r = readInbox(root);
+    if (!r.ok) return idx;
+    const done = new Set();
+    for (const e of r.arr){
+      if (e && e.file && e.status === "processed") done.add(e.file);
+    }
+    let dirty = false;
+    for (const fp of Object.keys(idx)){
+      const ent = idx[fp];
+      if (!ent || ent.onSite) continue;
+      if (done.has(ent.file)) { ent.onSite = true; dirty = true; }
+    }
+    if (dirty) writeFpIndex(root, idx);
+    return idx;
   }
   /**
    * 取某站的完整指纹集合。索引为空且 inbox 有内容时先回填一次（每进程每站只做一次），
@@ -573,7 +603,8 @@ function startServer(cfg){
       if (!isFile(fp)) continue;
       try {
         const f = await fingerprintOfFile(fp);
-        idx[f] = { file: e.file, name: e.origName || e.name || e.file, ts: Date.now() };
+        // 回填时同样按状态区分：只有处理完成的才算「在网站上」
+        idx[f] = { file: e.file, name: e.origName || e.name || e.file, ts: Date.now(), onSite: e.status === "processed" };
       } catch { /* 单个文件算不出就跳过，不影响其余 */ }
     }
     writeFpIndex(root, idx);
@@ -1114,8 +1145,11 @@ function startServer(cfg){
       // 首次调用可能要先回填索引（IO 密集），用 then 而不是 await：
       // 这个 handler 是普通同步函数，不能出现 await
       ensureFpIndex(sc.uploadRoot).then(idx => {
-        // 只回指纹列表（key 数组），元信息对 App 没用，省流量
-        json(res, 200, { fps: Object.keys(idx), count: Object.keys(idx).length, site: sc.key });
+        // v2.0.0 自检修复：先把「已处理完成」的条目翻成 onSite，再只回 onSite 的指纹。
+        // 传了但还没处理/没发布的文件不返回，否则 App 会判重跳过，用户永远补不上。
+        const fresh = syncFpOnSite(sc.uploadRoot);
+        const onSite = Object.keys(fresh).filter(k => fresh[k] && fresh[k].onSite);
+        json(res, 200, { fps: onSite, count: onSite.length, pending: Object.keys(fresh).length - onSite.length, site: sc.key });
       }).catch(e => {
         json(res, 500, { error: String(e && e.message || e) });
       });
