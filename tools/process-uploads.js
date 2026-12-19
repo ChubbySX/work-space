@@ -94,12 +94,21 @@ function run(cmd, args, cwd, timeoutMs) {
 }
 
 // 图片：stage 到 待压缩/<base>.<ext>（先清同名），跑脚本，从 已压缩 取 <base>.jpg|.webp
-function compressImage(base, origFile) {
+function compressImage(base, origFile, quality) {
   const ext = extOf(origFile) || "jpg";
   for (const f of listDir(STAGE)) if (baseOf(f) === base) { try { fs.unlinkSync(path.join(STAGE, f)); } catch {} }
   for (const f of listDir(DONE)) if (baseOf(f) === base) { try { fs.unlinkSync(path.join(DONE, f)); } catch {} }
   fs.copyFileSync(path.join(UPLOAD, origFile), path.join(STAGE, base + "." + ext));
-  run(PY, [path.join(WS, "compress_image.py")], WS, 300000);
+  // v2.1.0：手机端「上传前压缩预览」选的档位（quality 形如 {fmt,res,q}）。
+  // 以命令行参数覆盖 config_image.txt 的默认值——全局默认由用户手动维护，
+  // 不该因为某次手机上传就被改写。quality 为空时行为与以前完全一致。
+  const extra = [];
+  if (quality && typeof quality === "object") {
+    if (quality.fmt) extra.push("--fmt=" + quality.fmt);
+    if (quality.res) extra.push("--res=" + quality.res);
+    if (quality.q) extra.push("--q=" + quality.q);
+  }
+  run(PY, [path.join(WS, "compress_image.py"), ...extra], WS, 300000);
   for (const e of [".jpg", ".webp"]) { const out = path.join(DONE, base + e); if (fs.existsSync(out)) return out; }
   throw new Error("压缩未产出 " + base + ".jpg/.webp");
 }
@@ -195,7 +204,7 @@ function main() {
       if (isVideo) {
         comp = compressVideo(base, it.file);
       } else {
-        comp = compressImage(base, it.file);
+        comp = compressImage(base, it.file, it.quality);
       }
       const finalBase = baseOf(path.basename(comp));          // 对齐压缩产物名（含改名）
       const ext = path.extname(comp) || "";

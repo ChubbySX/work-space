@@ -103,9 +103,36 @@
     } catch (e) { /* 发不出去就留着 */ }
   }
 
+  /**
+   * v2.1.0：本地/局域网打开网站时，把桥接地址装进 window.__MU_BRIDGE__。
+   *
+   * js/bridge-local.js 由桥接启动时生成、且被 .gitignore 排除，永远不会推到 GitHub Pages。
+   * 所以这段只在本机预览（127.0.0.1 / localhost）或局域网（10./172.16-31./192.168.）打开时
+   * 才去加载；公网访客打开时这个文件 404，onerror 静默忽略，一个请求都不发。
+   */
+  function isLocalishHost(h) {
+    if (!h) return false;
+    if (h === "localhost" || h === "127.0.0.1" || h === "::1") return true;
+    if (/^192\.168\./.test(h)) return true;
+    if (/^10\./.test(h)) return true;
+    if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+    return false;
+  }
+
+  function ensureLocalBridge(done) {
+    if (bridgeBase()) { done(); return; }
+    if (!isLocalishHost(location.hostname)) return;   // 公网站点：不加载、不请求
+    var s = document.createElement("script");
+    s.src = "js/bridge-local.js";
+    s.async = true;
+    s.onload = function () { try { done(); } catch (e) {} };
+    s.onerror = function () { /* 文件不在就是公网环境，什么也不做 */ };
+    (document.head || document.documentElement).appendChild(s);
+  }
+
   try {
     bump();
     // 每次进入页面顺带检查一次「是不是该发了」，不需要定时器
-    flush();
+    ensureLocalBridge(flush);
   } catch (e) { /* 统计失败绝不能影响页面 */ }
 })();

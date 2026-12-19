@@ -36,3 +36,6 @@ tools/mobile-uploader/_bridge_config.json
 # 桥接运行时生成的缩略图缓存
 content/.thumbs/.ithumb/
 content/.thumbs/.vthumb/
+
+# 桥接启动时生成的本地桥接地址（含内网 IP，绝不上线；公网访客拿不到它就不发统计）
+js/bridge-local.js

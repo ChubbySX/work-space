@@ -41,6 +41,24 @@ function safeName(n){
   const base = path.basename(String(n)).replace(/[\\/:*?"<>|]/g, "").replace(/\s+/g, "_");
   return base.slice(0, 80) || "upload.jpg";
 }
+/**
+ * v2.1.0：校验并归一「压缩档位」。
+ *
+ * App 的「上传前压缩预览」会让用户选四档（原图/高画质/标准/省流），
+ * 这里把它翻成 compress_image.py 认识的三个维度（格式/长边/画质）。
+ * 只接受白名单取值——这个字段最终会拼进命令行参数，绝不能原样透传。
+ */
+function normQuality(q){
+  if (!q || typeof q !== "object") return null;
+  const out = {};
+  const fmt = String(q.fmt || "").toUpperCase();
+  if (fmt === "JPG" || fmt === "WEBP") out.fmt = fmt === "WEBP" ? "WebP" : "JPG";
+  const res = String(q.res || "");
+  if (["2K", "1080p", "720p"].includes(res)) out.res = res;
+  const qual = String(q.q || "");
+  if (["高", "均衡", "极致"].includes(qual)) out.q = qual;
+  return Object.keys(out).length ? out : null;
+}
 function tsId(){
   const d = new Date();
   const p = x => String(x).padStart(2, "0");
@@ -737,7 +755,23 @@ function startServer(cfg){
     try {
     // P0-3：不再回 Access-Control-Allow-Origin: *（任意跨站页面可携 token 调用写接口）。
     // 同源（监控页/上传器页）与局域网 App 走 Authorization 头，不需要通配 CORS。
-    if (req.method === "OPTIONS") { res.writeHead(204); res.end(); return; }
+    // v2.1.0 例外：/visit 是**免鉴权的访客统计**端点，必须允许跨源——
+    // 站点在 GitHub Pages 上、桥接在电脑的 8390，发 JSON 会先打预检。
+    // 它不碰 token、只追加一行统计，放开 CORS 不会扩大任何已有权限。
+    if (req.method === "OPTIONS") {
+      const op = (() => { try { return normalizePath(new URL(req.url, "http://x").pathname); } catch { return null; } })();
+      if (op === "/visit"){
+        res.writeHead(204, {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Methods": "POST, OPTIONS",
+          "Access-Control-Allow-Headers": "Content-Type",
+          "Access-Control-Max-Age": "86400"
+        });
+        res.end();
+        return;
+      }
+      res.writeHead(204); res.end(); return;
+    }
 
     const auth = req.headers["authorization"] || "";
     const tok = auth.startsWith("Bearer ") ? auth.slice(7) : "";
@@ -749,6 +783,35 @@ function startServer(cfg){
     const authed = (tok === token || qtok === token) && !!token;
     function deny(code, msg){ try { req.resume(); } catch {}; json(res, code, { error: msg }); return; }
     const url = () => { try { return new URL(req.url, "http://x"); } catch { return null; } };
+    /**
+     * v2.1.0：读一个 JSON 请求体并回调。
+     *
+     * 相册管理那几个写接口都要 body，早先的写法是每个 handler 自己挂 data/end 监听、
+     * 自己处理 413 与 JSON 解析失败——复制到第三份就该抽出来了。上限沿用 MAX_BODY
+     * （相册写接口只传文件名和配文，12 MB 足够宽裕）。
+     * onBody 允许返回 Promise；异常统一转 500，不让畸形请求打死进程。
+     */
+    function readBody(req, res, onBody){
+      let body = "", tooBig = false;
+      req.on("data", c => {
+        if (tooBig) return;
+        body += c;
+        if (body.length > MAX_BODY){
+          tooBig = true;
+          try { res.writeHead(413, { "Content-Type": "application/json" }); res.end('{"error":"too large"}'); } catch {}
+          body = "";
+        }
+      });
+      req.on("end", () => {
+        if (tooBig) return;
+        let j;
+        try { j = JSON.parse(body); } catch { return deny(400, "bad json"); }
+        Promise.resolve()
+          .then(() => onBody(j))
+          .catch(e => { try { json(res, 500, { error: String(e && e.message || e) }); } catch {} });
+      });
+      req.on("error", () => {});
+    }
     // URL 解码：先按 UTF-8（decodeURIComponent），失败再按 GBK（Windows 老客户端/curl 把中文按 GBK 编码成 %XX）
     function decodeFlex(s, fb){
       if (typeof s !== "string") return fb;
@@ -834,6 +897,189 @@ function startServer(cfg){
       }
       json(res, 200, { albums, fixedTags: sc.fixedTags });
       return;
+    }
+
+    // ===================== v2.1.0 相册管理（场景 1 / 5） =====================
+    // 站点侧只认「文件 + 旁车 txt」，这里就把同一套约定暴露成 JSON：
+    //   个人站：content/daily/<相册>/<图>.jpg + 同名 .txt（首行配文，第二行 #tag）
+    //   情侣站：content/photos/ 平铺文件，相册归属/标题/配文全在 content/profile.json
+    // 所有写操作都先做 realpath 越界校验，再动手。
+
+    // 相册内文件清单：按「.txt 是旁车，不算照片」过滤
+    function listAlbumPhotos(sc, albumName){
+      if (sc.albumsMode === "profile") return [];
+      const dir = path.join(sc.siteRoot, sc.albumsDir, albumName);
+      let names = [];
+      try { names = fs.readdirSync(dir); } catch { return []; }
+      const imgs = names.filter(f => MEDIA_IMG_RE.test(f)).sort((a, b) => a.localeCompare(b, "zh"));
+      // 封面：_cover.txt 里写的是**不含扩展名**的基名，与 build.js 完全一致
+      let coverBase = "";
+      try { coverBase = fs.readFileSync(path.join(dir, "_cover.txt"), "utf8").trim().replace(/\.[^.]+$/, ""); } catch {}
+      return imgs.map(f => {
+        const base = f.replace(/\.[^.]+$/, "");
+        let caption = "";
+        try { caption = fs.readFileSync(path.join(dir, base + ".txt"), "utf8"); } catch {}
+        return {
+          name: f,
+          base,
+          caption,
+          // 缩略图相对 thumbsDir 的路径，App 用 /thumb?p= 取
+          thumb: sc.albumsDir.replace(/^content\//, "") + "/" + albumName + "/" + base + ".webp",
+          size: (() => { try { return fs.statSync(path.join(dir, f)).size; } catch { return 0; } })(),
+          cover: !!coverBase && base === coverBase
+        };
+      });
+    }
+
+    // GET /album/photos?album=<名>&site= — 单个相册的全部照片
+    if (req.method === "GET" && req.url.split("?")[0] === "/album/photos"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const u = url(); if (!u) return deny(400, "bad uri");
+      const album = decodeFlex(u.searchParams.get("album") || "", "");
+      const sc = resolveSite(req);
+      if (!album){ return deny(400, "missing album"); }
+      if (sc.albumsMode === "profile"){
+        // 情侣站：从 profile.json 里取该相册的 items
+        let prof = null;
+        try { prof = JSON.parse(fs.readFileSync(path.join(sc.siteRoot, "content", "profile.json"), "utf8")); } catch {}
+        const al = prof && prof.photos && (prof.photos.albums || []).find(x => (x.name || "") === album);
+        if (!al) return json(res, 404, { error: "album not found" });
+        const items = (al.items || []).map((it, i) => {
+          const src = String(it.src || "");
+          const bn = path.basename(src).replace(/\.[^.]+$/, "");
+          return {
+            name: path.basename(src),
+            base: bn,
+            caption: [it.title || "", it.desc || ""].filter(Boolean).join("\n"),
+            thumb: bn + ".webp",       // 情侣站 thumbs 是平铺的
+            size: (() => { try { return fs.statSync(path.join(sc.siteRoot, src)).size; } catch { return 0; } })(),
+            cover: false,
+            idx: i
+          };
+        });
+        json(res, 200, { album, mode: "profile", photos: items });
+        return;
+      }
+      json(res, 200, { album, mode: "dirs", photos: listAlbumPhotos(sc, album) });
+      return;
+    }
+
+    // GET /album/timeline?site=&limit= — 时间线：所有相册混排，按修改时间倒序
+    if (req.method === "GET" && req.url.split("?")[0] === "/album/timeline"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const u = url(); if (!u) return deny(400, "bad uri");
+      const sc = resolveSite(req);
+      const limit = Math.max(1, Math.min(500, parseInt(u.searchParams.get("limit") || "200", 10) || 200));
+      const all = [];
+      if (sc.albumsMode === "profile"){
+        let prof = null;
+        try { prof = JSON.parse(fs.readFileSync(path.join(sc.siteRoot, "content", "profile.json"), "utf8")); } catch {}
+        for (const al of ((prof && prof.photos && prof.photos.albums) || [])){
+          for (const it of (al.items || [])){
+            const src = String(it.src || "");
+            const bn = path.basename(src).replace(/\.[^.]+$/, "");
+            let mtime = 0;
+            try { mtime = fs.statSync(path.join(sc.siteRoot, src)).mtimeMs; } catch {}
+            all.push({ album: al.name || "", name: path.basename(src), base: bn, thumb: bn + ".webp",
+                       caption: it.title || "", mtime });
+          }
+        }
+      } else {
+        let dirs = [];
+        try { dirs = fs.readdirSync(path.join(sc.siteRoot, sc.albumsDir)); } catch {}
+        for (const name of dirs){
+          let st = null;
+          try { st = fs.statSync(path.join(sc.siteRoot, sc.albumsDir, name)); } catch { continue; }
+          if (!st.isDirectory()) continue;
+          for (const p of listAlbumPhotos(sc, name)){
+            let mtime = 0;
+            try { mtime = fs.statSync(path.join(sc.siteRoot, sc.albumsDir, name, p.name)).mtimeMs; } catch {}
+            all.push({ album: name, name: p.name, base: p.base, thumb: p.thumb, caption: p.caption, mtime });
+          }
+        }
+      }
+      all.sort((a, b) => b.mtime - a.mtime);
+      json(res, 200, { total: all.length, photos: all.slice(0, limit) });
+      return;
+    }
+
+    // POST /album/delete {site, album, files:[名]} — 删照片（连带删旁车 txt 与缩略图）
+    if (req.method === "POST" && req.url.split("?")[0] === "/album/delete"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return readBody(req, res, async (j) => {
+        const album = String((j && j.album) || "");
+        const files = Array.isArray(j && j.files) ? j.files : [];
+        if (!album || !files.length) return json(res, 400, { error: "missing album/files" });
+        if (sc.albumsMode === "profile"){
+          return json(res, 400, { error: "profile 站点不支持在这里删照片，请在 profile.json 里改" });
+        }
+        const dir = path.resolve(path.join(sc.siteRoot, sc.albumsDir, album));
+        const root = path.resolve(path.join(sc.siteRoot, sc.albumsDir));
+        if (!dir.startsWith(root + path.sep)) return deny(400, "bad album");
+        const removed = [], failed = [];
+        for (const f of files){
+          const nm = path.basename(String(f));
+          if (!MEDIA_IMG_RE.test(nm)) { failed.push(nm); continue; }
+          const fp = path.resolve(dir, nm);
+          if (!fp.startsWith(dir + path.sep)) { failed.push(nm); continue; }
+          try {
+            fs.unlinkSync(fp);
+            const base = nm.replace(/\.[^.]+$/, "");
+            try { fs.unlinkSync(path.join(dir, base + ".txt")); } catch {}
+            try { fs.unlinkSync(path.join(sc.siteRoot, sc.thumbsDir, sc.albumsDir.replace(/^content\//, ""), album, base + ".webp")); } catch {}
+            removed.push(nm);
+          } catch { failed.push(nm); }
+        }
+        json(res, 200, { ok: true, removed, failed });
+      });
+    }
+
+    // POST /album/caption {site, album, file, caption} — 改配文（写同名 .txt）
+    if (req.method === "POST" && req.url.split("?")[0] === "/album/caption"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return readBody(req, res, async (j) => {
+        const album = String((j && j.album) || "");
+        const file = path.basename(String((j && j.file) || ""));
+        if (!album || !file) return json(res, 400, { error: "missing album/file" });
+        if (!MEDIA_IMG_RE.test(file)) return deny(400, "bad file");
+        const dir = path.resolve(path.join(sc.siteRoot, sc.albumsDir, album));
+        const root = path.resolve(path.join(sc.siteRoot, sc.albumsDir));
+        if (!dir.startsWith(root + path.sep)) return deny(400, "bad album");
+        if (!isFile(path.join(dir, file))) return json(res, 404, { error: "photo not found" });
+        const base = file.replace(/\.[^.]+$/, "");
+        const txt = path.join(dir, base + ".txt");
+        const caption = String((j && j.caption) || "").slice(0, 2000);
+        try {
+          if (caption.trim()) fs.writeFileSync(txt, caption, "utf8");
+          else try { fs.unlinkSync(txt); } catch {}
+          json(res, 200, { ok: true, album, file, caption });
+        } catch (e){ json(res, 500, { error: String(e && e.message || e) }); }
+      });
+    }
+
+    // POST /album/cover {site, album, file} — 设封面（写 _cover.txt 基名，build.js 认这个）
+    if (req.method === "POST" && req.url.split("?")[0] === "/album/cover"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return readBody(req, res, async (j) => {
+        const album = String((j && j.album) || "");
+        const file = path.basename(String((j && j.file) || ""));
+        if (!album || !file) return json(res, 400, { error: "missing album/file" });
+        if (!MEDIA_IMG_RE.test(file)) return deny(400, "bad file");
+        if (sc.albumsMode === "profile"){
+          return json(res, 400, { error: "profile 站点的封面请在 profile.json 里调顺序" });
+        }
+        const dir = path.resolve(path.join(sc.siteRoot, sc.albumsDir, album));
+        const root = path.resolve(path.join(sc.siteRoot, sc.albumsDir));
+        if (!dir.startsWith(root + path.sep)) return deny(400, "bad album");
+        if (!isFile(path.join(dir, file))) return json(res, 404, { error: "photo not found" });
+        try {
+          fs.writeFileSync(path.join(dir, "_cover.txt"), file.replace(/\.[^.]+$/, "") + "\n", "utf8");
+          json(res, 200, { ok: true, album, file });
+        } catch (e){ json(res, 500, { error: String(e && e.message || e) }); }
+      });
     }
 
     // GET /thumb?p=<rel>&site=<key> — serve a thumbnail（P1：需鉴权）
@@ -1017,9 +1263,13 @@ function startServer(cfg){
           fs.appendFileSync(path.join(sc.uploadRoot, "_visits.jsonl"),
             JSON.stringify({ site: sc.key, at: new Date().toISOString(), days: clean }) + "\n", "utf8");
         } catch (e) {
-          return json(res, 500, { error: String(e && e.message || e) });
+          res.writeHead(500, { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": "*" });
+          res.end(JSON.stringify({ error: String(e && e.message || e) }));
+          return;
         }
-        json(res, 200, { ok: true, saved: total, days: Object.keys(clean).length });
+        // v2.1.0：跨源站点（GitHub Pages）要读得到这次响应，否则 visit.js 会当失败、数据永远清不掉
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": "*" });
+        res.end(JSON.stringify({ ok: true, saved: total, days: Object.keys(clean).length }));
       });
       return;
     }
@@ -1438,7 +1688,7 @@ function startServer(cfg){
         try {
           const buf = Buffer.from(j.data, "base64");
           fs.writeFileSync(path.join(sc.uploadRoot, fname), buf);
-          appendInbox(sc.uploadRoot, { id, file: fname, origName: j.origName || j.name, name: j.name, tag: j.tag || "日常", ts: id, status: "pending", site: sc.key, ...(j.cover ? { cover: true } : {}) });
+          appendInbox(sc.uploadRoot, { id, file: fname, origName: j.origName || j.name, name: j.name, tag: j.tag || "日常", ts: id, status: "pending", site: sc.key, ...(j.cover ? { cover: true } : {}), ...(normQuality(j.quality) ? { quality: normQuality(j.quality) } : {}) });
           trackDone(id, j.name, j.tag || "日常", buf.length, sc.name);
           // v2.0.0 #10：这条是 legacy 路径（≤12MB），内存里就是全文，直接算指纹
           try { recordFingerprint(sc.uploadRoot, fingerprintOfBuffer(buf), fname, j.origName || j.name); } catch {}
@@ -1459,6 +1709,12 @@ function startServer(cfg){
       // v2.0.0 #11：App 端选的「目标目录」（如 photos/2026-12/）。
       // 留空表示交给 process-uploads.js 按 tag/关键词自动分类。
       const dir = (u.searchParams.get("dir") || "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
+      // v2.1.0：压缩档位（场景 4），JSON 编码后放在 query 里，白名单校验见 normQuality
+      const quality = (() => {
+        const raw = u.searchParams.get("quality") || "";
+        if (!raw) return null;
+        try { return normQuality(JSON.parse(raw)); } catch { return null; }
+      })();
       const sc = resolveSite(req);
       const id = tsId() + "_" + crypto.randomBytes(3).toString("hex");
       const fname = `${id}_${safeName(name)}`;
@@ -1500,7 +1756,7 @@ function startServer(cfg){
         settled = true;
         ws.end(() => {
           try {
-            appendInbox(sc.uploadRoot, { id, file: fname, origName, name, tag, ts: id, status: "pending", site: sc.key, ...(dir ? { dir } : {}), ...(cover ? { cover: true } : {}) });
+            appendInbox(sc.uploadRoot, { id, file: fname, origName, name, tag, ts: id, status: "pending", site: sc.key, ...(dir ? { dir } : {}), ...(cover ? { cover: true } : {}), ...(quality ? { quality } : {}) });
             trackDone(id, name, tag, size, sc.name);
             // v2.0.0 #10：记下这次上传的指纹，下次同一个文件就能被拦下
             try { recordFingerprint(sc.uploadRoot, fingerprintOfBuffer(headBuf, size), fname, origName || name); } catch {}
@@ -1516,6 +1772,193 @@ function startServer(cfg){
         try { ws.close(); } catch {}
         inflight.delete(id);
       });
+      return;
+    }
+
+    // ===================== v2.1.0 分片断点续传（场景 2） =====================
+    // 协议：start → (chunk | status)* → 满 length 自动收尾
+    //
+    // 为什么单独做一套而不是给 /upload_raw 加 Range：raw 是「一次请求传完整个文件」，
+    // 断在半路就只能整个重来。这里把文件切成固定大小的片，每片单独一个请求、
+    // 服务端按 offset 追加落盘，于是断网/切后台/杀掉 App 之后都能从 lastOffset 接着传。
+    // 片大小由客户端定（它自己按网络状况调），服务端只校验 offset 连续性。
+    const CHUNK_DIR = ".chunks";       // 相对 uploadRoot，放半成品
+    const CHUNK_MAX_AGE = 7 * 24 * 3600 * 1000;
+
+    function chunkDir(sc){ return path.join(sc.uploadRoot, CHUNK_DIR); }
+    // 会话 id 只接受我们自己生成的形态，防 ../ 穿越
+    function chunkPaths(sc, sid){
+      const dir = chunkDir(sc);
+      const part = path.join(dir, sid + ".part");
+      const meta = path.join(dir, sid + ".json");
+      const safe = /^[0-9]{8,20}_[0-9a-f]{6}$/.test(sid || "");
+      return safe ? { part, meta } : null;
+    }
+    function readChunkMeta(sc, sid){
+      const p = chunkPaths(sc, sid);
+      if (!p) return null;
+      try { return JSON.parse(fs.readFileSync(p.meta, "utf8")); } catch { return null; }
+    }
+    function writeChunkMeta(sc, sid, m){
+      const p = chunkPaths(sc, sid);
+      if (!p) return false;
+      fs.writeFileSync(p.meta, JSON.stringify(m), "utf8");
+      return true;
+    }
+    // 顺手清掉放了一周还没传完的残片（App 那边早就放弃了）
+    function gcChunks(sc){
+      const dir = chunkDir(sc);
+      let names = [];
+      try { names = fs.readdirSync(dir); } catch { return; }
+      const now = Date.now();
+      for (const n of names){
+        if (!/\.json$/.test(n)) continue;
+        const fp = path.join(dir, n);
+        try {
+          const m = JSON.parse(fs.readFileSync(fp, "utf8"));
+          if (now - (m.updatedAt || 0) > CHUNK_MAX_AGE){
+            const base = n.replace(/\.json$/, "");
+            try { fs.unlinkSync(path.join(dir, base + ".part")); } catch {}
+            try { fs.unlinkSync(fp); } catch {}
+          }
+        } catch { try { fs.unlinkSync(fp); } catch {} }
+      }
+    }
+
+    // POST /upload_chunk/start {site, name, origName, tag, dir, cover, size}
+    if (req.method === "POST" && req.url.split("?")[0] === "/upload_chunk/start"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return readBody(req, res, (j) => {
+        const name = String((j && j.name) || "").trim();
+        const size = Number((j && j.size) || 0);
+        if (!name) return json(res, 400, { error: "missing name" });
+        if (!Number.isFinite(size) || size <= 0) return json(res, 400, { error: "missing size" });
+        if (size > maxRaw) return json(res, 413, { error: "too large" });
+        gcChunks(sc);
+        const sid = tsId() + "_" + crypto.randomBytes(3).toString("hex");
+        const p = chunkPaths(sc, sid);
+        if (!p) return json(res, 500, { error: "bad sid" });
+        fs.mkdirSync(chunkDir(sc), { recursive: true });
+        fs.writeFileSync(p.part, Buffer.alloc(0));
+        const meta = {
+          sid,
+          site: sc.key,
+          name: safeName(name),
+          origName: String((j && j.origName) || name).slice(0, 200),
+          tag: String((j && j.tag) || "日常").slice(0, 40),
+          dir: String((j && j.dir) || "").replace(/\\/g, "/").replace(/^\/+/, "").slice(0, 200),
+          cover: !!(j && j.cover),
+          // v2.1.0 场景 4：压缩档位跟着分片会话一起存，收满转正时写进 inbox
+          quality: normQuality(j && j.quality),
+          size,
+          received: 0,
+          createdAt: Date.now(),
+          updatedAt: Date.now()
+        };
+        writeChunkMeta(sc, sid, meta);
+        json(res, 200, { ok: true, sid, received: 0, size });
+      });
+    }
+
+    // GET /upload_chunk/status?sid=&site= — 续传前问「你已经收了多少」
+    if (req.method === "GET" && req.url.split("?")[0] === "/upload_chunk/status"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const u = url(); if (!u) return deny(400, "bad uri");
+      const sid = String(u.searchParams.get("sid") || "");
+      const sc = resolveSite(req);
+      const m = readChunkMeta(sc, sid);
+      if (!m) return json(res, 404, { error: "no such session" });
+      // 以磁盘实际大小为准：元数据可能因为进程被杀而没写进去
+      let real = 0;
+      const p = chunkPaths(sc, sid);
+      try { real = fs.statSync(p.part).size; } catch {}
+      json(res, 200, { ok: true, sid, received: real, size: m.size, name: m.name });
+      return;
+    }
+
+    // POST /upload_chunk/append?sid=&offset=<已收字节> — 追加一片（body 是裸字节）
+    if (req.method === "POST" && req.url.split("?")[0] === "/upload_chunk/append"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const u = url(); if (!u) return deny(400, "bad uri");
+      const sid = String(u.searchParams.get("sid") || "");
+      const sc = resolveSite(req);
+      const m = readChunkMeta(sc, sid);
+      const p = chunkPaths(sc, sid);
+      if (!m || !p) return json(res, 404, { error: "no such session" });
+      let real = 0;
+      try { real = fs.statSync(p.part).size; } catch {}
+      const offset = parseInt(u.searchParams.get("offset") || "-1", 10);
+      // offset 必须等于服务端已有长度：客户端重传同一片就靠这个幂等（已收够就回 ok）
+      if (offset >= 0 && offset !== real){
+        return json(res, 409, { error: "offset mismatch", received: real });
+      }
+      const ws = fs.createWriteStream(p.part, { flags: "a" });
+      let got = 0, aborted = false;
+      const bail = (code, msg) => {
+        if (aborted) return; aborted = true;
+        try { ws.close(); } catch {}
+        try { req.destroy(); } catch {}
+        try { json(res, code, msg); } catch {}
+      };
+      req.on("data", c => {
+        if (aborted) return;
+        got += c.length;
+        if (real + got > m.size){ bail(413, { error: "beyond declared size" }); return; }
+        ws.write(c);
+      });
+      req.on("end", () => {
+        if (aborted) return; aborted = true;
+        ws.end(() => {
+          const nowSize = real + got;
+          m.received = nowSize;
+          m.updatedAt = Date.now();
+          writeChunkMeta(sc, sid, m);
+          // 收满了就当场转正：落进 uploadRoot + 写 inbox，跟 /upload_raw 完全同一条链路
+          if (nowSize >= m.size){
+            const id = tsId() + "_" + crypto.randomBytes(3).toString("hex");
+            const fname = id + "_" + m.name;
+            const outPath = path.join(sc.uploadRoot, fname);
+            try {
+              fs.renameSync(p.part, outPath);
+              appendInbox(sc.uploadRoot, {
+                id, file: fname, origName: m.origName || m.name, name: m.name,
+                tag: m.tag, ts: id, status: "pending", site: sc.key,
+                ...(m.dir ? { dir: m.dir } : {}), ...(m.cover ? { cover: true } : {}),
+                ...(m.quality ? { quality: m.quality } : {})
+              });
+              trackDone(id, m.name, m.tag, nowSize, sc.name);
+              try {
+                const head = fs.openSync(outPath, "r");
+                const buf = Buffer.alloc(Math.min(HEAD_BYTES, nowSize));
+                fs.readSync(head, buf, 0, buf.length, 0);
+                fs.closeSync(head);
+                recordFingerprint(sc.uploadRoot, fingerprintOfBuffer(buf, nowSize), fname, m.origName || m.name);
+              } catch {}
+              try { fs.unlinkSync(p.meta); } catch {}
+              return json(res, 200, { ok: true, sid, received: nowSize, size: m.size, done: true, id });
+            } catch (e) {
+              return json(res, 500, { error: String(e && e.message || e) });
+            }
+          }
+          json(res, 200, { ok: true, sid, received: nowSize, size: m.size, done: false });
+        });
+      });
+      req.on("error", () => { if (!aborted){ aborted = true; try { ws.close(); } catch {} } });
+      return;
+    }
+
+    // DELETE /upload_chunk?sid=&site= — 放弃这次续传
+    if (req.method === "DELETE" && req.url.split("?")[0] === "/upload_chunk"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const u = url(); if (!u) return deny(400, "bad uri");
+      const sid = String(u.searchParams.get("sid") || "");
+      const sc = resolveSite(req);
+      const p = chunkPaths(sc, sid);
+      if (!p) return json(res, 400, { error: "bad sid" });
+      try { fs.unlinkSync(p.part); } catch {}
+      try { fs.unlinkSync(p.meta); } catch {}
+      json(res, 200, { ok: true });
       return;
     }
 
@@ -1707,7 +2150,51 @@ function startServer(cfg){
   return srv;
 }
 
-module.exports = { startServer };
+/**
+ * v2.1.0：把本机内网地址写进各站点的 js/bridge-local.js（该文件已 gitignore，永不进仓库）。
+ *
+ * 为什么不在 index.html 里写死：两个站点都部署在公开的 GitHub Pages 仓库，
+ * 地址一旦写进 index.html 就会连内网拓扑一起公开。改成「本地文件 + 运行时生成」后，
+ * 只有在本机/局域网打开网站时才带上这个地址；公网访客那边这个文件 404，
+ * visit.js 拿不到 window.__MU_BRIDGE__ 就一个请求都不发。
+ *
+ * 由桥接在 listen 后调用，顺带解决 DHCP 换 IP 的问题（每次启动重新写一遍）。
+ */
+function writeBridgeLocal(sites, port){
+  // 挑一个像样的内网地址：跳过回环、APIPA(169.254)、以及 Docker/WSL 之类的虚拟网卡
+  const cands = [];
+  for (const [name, list] of Object.entries(os.networkInterfaces() || {})){
+    if (/^(vEthernet|Loopback|VirtualBox|VMware|Hyper-V|蓝牙|Bluetooth)/i.test(name)) continue;
+    for (const a of list || []){
+      if (a.family !== "IPv4" && a.family !== 4) continue;
+      if (a.internal || !a.address) continue;
+      if (/^127\./.test(a.address) || /^169\.254\./.test(a.address)) continue;
+      cands.push(a.address);
+    }
+  }
+  if (!cands.length) return null;
+  // Tailscale（100.64.0.0/10）也能用，但局域网直连更快，排在后面
+  const lan = cands.find(ip => !/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip)) || cands[0];
+  const origin = "http://" + lan + ":" + port;
+  const body =
+    "/* 自动生成，勿手改，也不要提交进仓库 —— 桥接每次启动会按当前内网 IP 重写本文件 */\n" +
+    "window.__MU_BRIDGE__ = " + JSON.stringify(origin) + ";\n";
+  let wrote = 0;
+  for (const sc of Object.values(sites || {})){
+    if (!sc || !sc.siteRoot) continue;
+    const dir = path.join(sc.siteRoot, "js");
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "bridge-local.js"), body, "utf8");
+      wrote++;
+    } catch (e) {
+      console.warn("[bridge] 写 bridge-local.js 失败 " + dir + ": " + (e && e.message));
+    }
+  }
+  return wrote ? origin : null;
+}
+
+module.exports = { startServer, writeBridgeLocal };
 
 if (require.main === module) {
   const cfgPath = path.join(__dirname, "_bridge_config.json");
@@ -1727,6 +2214,9 @@ if (require.main === module) {
     const a = srv.address();
     const siteList = Object.values(SITES).map(s => s.name + "(" + s.key + ")").join(", ");
     console.log("bridge listening http://0.0.0.0:" + a.port + " sites: " + siteList);
+    // v2.1.0：把当前内网地址写给两个站点（本地文件，已 gitignore），供 visit.js 回传访问小报
+    const origin = writeBridgeLocal(SITES, a.port);
+    if (origin) console.log("site visit reporter: " + origin + " (js/bridge-local.js)");
     console.log("monitor window: http://127.0.0.1:" + a.port + "/monitor");
     if (cfg.openMonitor !== false){
       try { cp.exec('cmd /c start "" "http://127.0.0.1:' + a.port + '/monitor"'); } catch {}
