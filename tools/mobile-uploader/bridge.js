@@ -2196,6 +2196,25 @@ function startServer(cfg){
         if (!Number.isFinite(size) || size <= 0) return json(res, 400, { error: "missing size" });
         if (size > maxRaw) return json(res, 413, { error: "too large" });
         gcChunks(sc);
+        // v2.2.0 场景 2：允许客户端带着上次的 sid 回来续传。
+        //
+        // 为什么必须由客户端带 sid：以前每次重试都 start 一个新会话，服务端刚收下的
+        // 字节就白存了（新 sid 的 .part 是空的），「断点续传」名存实亡。现在如果
+        // 这个 sid 的会话还在、而且文件名与总大小都对得上，就直接沿用它的 .part。
+        const wantSid = String((j && j.sid) || "").trim();
+        if (wantSid){
+          const old = readChunkMeta(sc, wantSid);
+          const op = chunkPaths(sc, wantSid);
+          if (old && op && old.size === size && old.name === safeName(name)){
+            let have = 0;
+            try { have = fs.statSync(op.part).size; } catch { have = 0; }
+            if (have > 0 && have <= size){
+              old.updatedAt = Date.now();
+              writeChunkMeta(sc, wantSid, old);
+              return json(res, 200, { ok: true, sid: wantSid, received: have, size, resumed: true });
+            }
+          }
+        }
         const sid = tsId() + "_" + crypto.randomBytes(3).toString("hex");
         const p = chunkPaths(sc, sid);
         if (!p) return json(res, 500, { error: "bad sid" });
@@ -2258,7 +2277,10 @@ function startServer(cfg){
       const bail = (code, msg) => {
         if (aborted) return; aborted = true;
         try { ws.close(); } catch {}
-        try { req.destroy(); } catch {}
+        // v2.2.0 修：以前这里先 req.destroy() 再 json()，socket 已经被关掉，
+        // 响应写不出去，客户端只看到「连接断开」，不知道是超出声明大小。
+        // 现在只把剩下的请求体排空，响应照常发。
+        try { req.resume(); } catch {}
         try { json(res, code, msg); } catch {}
       };
       req.on("data", c => {
