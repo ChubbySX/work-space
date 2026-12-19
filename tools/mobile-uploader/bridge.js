@@ -1181,6 +1181,267 @@ function startServer(cfg){
       });
     }
 
+    // ===================== v2.1.2 相册增删改（只做个人站） =====================
+    // 个人站的相册就是一个目录，增删改 = 目录操作 + 缩略图目录同步。
+    // 情侣站的相册是 content/profile.json 里的一个数组，结构完全不同（没有目录、
+    // 没有旁车 txt），这里一律 400，留给以后单独做。
+
+    // 相册名会直接进文件系统：挡掉路径分隔符、Windows 通配符、控制字符与上跳写法
+    function safeAlbumName(n){
+      const s = String(n == null ? "" : n).trim();
+      if (!s || s.length > 64) return null;
+      if (/[\\/:*?"<>|\x00-\x1f]/.test(s)) return null;
+      if (s === "." || s === ".." || s.startsWith(".")) return null;
+      return s;
+    }
+    // 相册目录：先 resolve 再确认仍在 albumsDir 之下（与 /album/delete 同一套校验）
+    function albumDirOf(sc, name){
+      const root = path.resolve(path.join(sc.siteRoot, sc.albumsDir));
+      const dir = path.resolve(path.join(root, name));
+      if (dir === root || !dir.startsWith(root + path.sep)) return null;
+      return dir;
+    }
+    function albumThumbDirOf(sc, name){
+      const root = path.resolve(path.join(sc.siteRoot, sc.thumbsDir, sc.albumsDir.replace(/^content\//, "")));
+      const dir = path.resolve(path.join(root, name));
+      if (dir === root || !dir.startsWith(root + path.sep)) return null;
+      return dir;
+    }
+    // 跨盘 rename 会抛 EXDEV：退化成 copy + unlink
+    function moveFile(src, dst){
+      try {
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        try { fs.renameSync(src, dst); }
+        catch (e){
+          if (e.code !== "EXDEV") throw e;
+          fs.copyFileSync(src, dst);
+          fs.unlinkSync(src);
+        }
+        return true;
+      } catch { return false; }
+    }
+    /**
+     * 改 _inbox.json 里的相册归属。
+     *
+     * 归档原图在「已处理」里是平铺的（文件名不带相册），所以移动/改名**不动文件**，
+     * 只把记录里 result.target 的相册前缀改写掉——用户明确要的就是「只改归属记录」。
+     * reTarget 返回新 target（null = 保持不变，false = 删掉这条记录）；
+     * 也允许直接改 it.result 后返回 null（删相册但保留原图时用，例如摘掉归属字段）。
+     */
+    function editInboxTargets(sc, reTarget){
+      const p = path.join(sc.uploadRoot, "_inbox.json");
+      let arr = null;
+      try { arr = JSON.parse(fs.readFileSync(p, "utf8")); } catch { return 0; }
+      if (!Array.isArray(arr)) return 0;
+      let n = 0;
+      const out = [];
+      for (const it of arr){
+        if (!it){ continue; }
+        const cur = it.result && typeof it.result.target === "string" ? it.result.target : null;
+        if (cur == null){ out.push(it); continue; }
+        const before = JSON.stringify(it.result || null);
+        const nxt = reTarget(cur, it);
+        if (nxt === false){ n++; continue; }        // 整条记录作废（删相册且彻底清）
+        if (nxt && nxt !== cur){ it.result.target = nxt; n++; }
+        else if (JSON.stringify(it.result || null) !== before) n++;   // 回调自己改了 result
+        out.push(it);
+      }
+      if (n){ try { fs.writeFileSync(p, JSON.stringify(out, null, 2), "utf8"); } catch {} }
+      return n;
+    }
+    // 「推新至线上」：与上传页那个开关同一个开关（App 把它随请求一起带上来）
+    function publishIfAsked(sc, publish){
+      if (!publish) return false;
+      if (publishRunning) return false;   // 上一次还没跑完，不叠加重启
+      runPublish(sc.siteRoot, "");
+      return true;
+    }
+
+    // POST /album/create {site, name, publish} — 新建相册（建目录 + 空缩略图目录）
+    if (req.method === "POST" && req.url.split("?")[0] === "/album/create"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return readBody(req, res, async (j) => {
+        if (sc.albumsMode === "profile") return json(res, 400, { error: "profile 站点不支持新建相册" });
+        const name = safeAlbumName(j && j.name);
+        if (!name) return json(res, 400, { error: "相册名不合法（不能含 \\ / : * ? \" < > |，且不能以 . 开头）" });
+        const dir = albumDirOf(sc, name);
+        if (!dir) return deny(400, "bad album");
+        if (fs.existsSync(dir)) return json(res, 409, { error: "exists", name });
+        try {
+          fs.mkdirSync(dir, { recursive: true });
+          const td = albumThumbDirOf(sc, name);
+          if (td) try { fs.mkdirSync(td, { recursive: true }); } catch {}
+        } catch (e){ return json(res, 500, { error: "新建失败：" + (e && e.message || e) }); }
+        const published = publishIfAsked(sc, !!(j && j.publish));
+        json(res, 200, { ok: true, name, published });
+      });
+    }
+
+    // POST /album/rename {site, from, to, publish} — 相册改名（目录 + 缩略图目录 + 归档归属）
+    if (req.method === "POST" && req.url.split("?")[0] === "/album/rename"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return readBody(req, res, async (j) => {
+        if (sc.albumsMode === "profile") return json(res, 400, { error: "profile 站点不支持重命名相册" });
+        const from = safeAlbumName(j && j.from), to = safeAlbumName(j && j.to);
+        if (!from || !to) return json(res, 400, { error: "相册名不合法" });
+        if (from === to) return json(res, 400, { error: "新旧同名" });
+        const sDir = albumDirOf(sc, from), dDir = albumDirOf(sc, to);
+        if (!sDir || !dDir) return deny(400, "bad album");
+        if (!fs.existsSync(sDir)) return json(res, 404, { error: "相册不存在" });
+        if (fs.existsSync(dDir)) return json(res, 409, { error: "目标相册已存在", name: to });
+        try {
+          fs.renameSync(sDir, dDir);
+        } catch (e){
+          return json(res, 500, { error: "改名失败：" + (e && e.message || e) });
+        }
+        // 缩略图目录跟着改（改名不是重建，webp 不用重新生成）
+        const sT = albumThumbDirOf(sc, from), dT = albumThumbDirOf(sc, to);
+        let thumbsMoved = false;
+        if (sT && dT && fs.existsSync(sT)) thumbsMoved = moveFile(sT, dT);
+        // 归档归属：result.target 形如「旧相册名/xxx.jpg」，只换前缀
+        const inboxChanged = editInboxTargets(sc, (cur) => {
+          const pre = from + "/";
+          return cur.startsWith(pre) ? to + "/" + cur.slice(pre.length) : null;
+        });
+        let photos = 0;
+        try { photos = fs.readdirSync(dDir).filter(f => MEDIA_IMG_RE.test(f)).length; } catch {}
+        const published = publishIfAsked(sc, !!(j && j.publish));
+        json(res, 200, { ok: true, from, to, photos, thumbsMoved, inboxChanged, published });
+      });
+    }
+
+    // POST /album/move {site, from, to, files:[名], create, publish}
+    // 把一批图搬到另一个相册：成品图 + 旁车 txt + 缩略图 + 封面指针，一个不落。
+    // create=true 时目标相册不存在就顺手建出来（App 的「+ 新建相册…」走这条）。
+    if (req.method === "POST" && req.url.split("?")[0] === "/album/move"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return readBody(req, res, async (j) => {
+        if (sc.albumsMode === "profile") return json(res, 400, { error: "profile 站点不支持移动图片" });
+        const from = safeAlbumName(j && j.from), to = safeAlbumName(j && j.to);
+        const files = Array.isArray(j && j.files) ? j.files : [];
+        const create = !!(j && j.create);
+        if (!from || !to) return json(res, 400, { error: "相册名不合法" });
+        if (from === to) return json(res, 400, { error: "同一相册，无需移动" });
+        if (!files.length) return json(res, 400, { error: "missing files" });
+        const sDir = albumDirOf(sc, from), dDir = albumDirOf(sc, to);
+        if (!sDir || !dDir) return deny(400, "bad album");
+        if (!fs.existsSync(sDir)) return json(res, 404, { error: "源相册不存在" });
+        if (!fs.existsSync(dDir)){
+          if (!create) return json(res, 404, { error: "目标相册不存在", needCreate: true });
+          try {
+            fs.mkdirSync(dDir, { recursive: true });
+            const td = albumThumbDirOf(sc, to);
+            if (td) try { fs.mkdirSync(td, { recursive: true }); } catch {}
+          } catch (e){ return json(res, 500, { error: "新建目标相册失败：" + (e && e.message || e) }); }
+        }
+        const sT = albumThumbDirOf(sc, from), dT = albumThumbDirOf(sc, to);
+        // 源相册的封面指针（不含扩展名的基名）
+        let coverBase = "";
+        try { coverBase = fs.readFileSync(path.join(sDir, "_cover.txt"), "utf8").trim().replace(/\.[^.]+$/, ""); } catch {}
+        const moved = [], failed = [], coverMoved = [];
+        const movedBases = new Set();
+        for (const f of files){
+          const nm = path.basename(String(f));
+          if (!MEDIA_IMG_RE.test(nm)) { failed.push(nm); continue; }
+          const src = path.join(sDir, nm);
+          const dst = path.join(dDir, nm);
+          if (!isFile(src)) { failed.push(nm); continue; }
+          // 目标同名文件已存在时不覆盖——宁可报失败，也不静默吃掉一张图
+          if (fs.existsSync(dst)) { failed.push(nm); continue; }
+          const base = nm.replace(/\.[^.]+$/, "");
+          if (!moveFile(src, dst)) { failed.push(nm); continue; }
+          moved.push(nm);
+          movedBases.add(base);
+          // 配文旁车
+          const stxt = path.join(sDir, base + ".txt");
+          if (isFile(stxt)) moveFile(stxt, path.join(dDir, base + ".txt"));
+          // 缩略图（跨盘也照搬）
+          if (sT && dT){
+            const sw = path.join(sT, base + ".webp");
+            if (isFile(sw)) moveFile(sw, path.join(dT, base + ".webp"));
+          }
+        }
+        // 封面移交：被搬走的图原本是源相册封面 → 源相册不再有封面，目标相册接过去
+        if (coverBase && movedBases.has(coverBase)){
+          try { fs.unlinkSync(path.join(sDir, "_cover.txt")); } catch {}
+          if (!fs.existsSync(path.join(dDir, "_cover.txt"))){
+            try { fs.writeFileSync(path.join(dDir, "_cover.txt"), coverBase + "\n", "utf8"); coverMoved.push(coverBase); } catch {}
+          }
+        }
+        // 归档归属：只改 result.target 的相册前缀，原图文件不动
+        const inboxChanged = editInboxTargets(sc, (cur) => {
+          const pre = from + "/";
+          if (!cur.startsWith(pre)) return null;
+          const rest = cur.slice(pre.length);
+          const b = rest.replace(/\.[^.]+$/, "");
+          return movedBases.has(b) ? to + "/" + rest : null;
+        });
+        const published = publishIfAsked(sc, !!(j && j.publish));
+        json(res, 200, { ok: true, from, to, moved, failed, coverMoved, inboxChanged, published });
+      });
+    }
+
+    // POST /album/drop {site, album, purge, publish} — 删整个相册（目录 + 缩略图目录）
+    // purge=true 时相册里每张图都按 /album/delete 的口径清电脑端原件与上传记录。
+    if (req.method === "POST" && req.url.split("?")[0] === "/album/drop"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return readBody(req, res, async (j) => {
+        if (sc.albumsMode === "profile") return json(res, 400, { error: "profile 站点不支持删除相册" });
+        const album = safeAlbumName(j && j.album);
+        const purge = !!(j && j.purge);
+        if (!album) return json(res, 400, { error: "相册名不合法" });
+        const dir = albumDirOf(sc, album);
+        if (!dir) return deny(400, "bad album");
+        if (!fs.existsSync(dir)) return json(res, 404, { error: "相册不存在" });
+        let names = [];
+        try { names = fs.readdirSync(dir); } catch {}
+        const imgs = names.filter(f => MEDIA_IMG_RE.test(f));
+        let purgedCount = 0;
+        if (purge){
+          // 与 /album/delete 同一套「同名或同名_数字」匹配，避免误删同前缀的别的图
+          const wsRoot = path.dirname(path.resolve(sc.uploadRoot));
+          const archDirs = [
+            path.join(sc.uploadRoot, "已处理"),
+            path.join(wsRoot, "待压缩"),
+            path.join(wsRoot, "已压缩")
+          ];
+          const bases = imgs.map(f => f.replace(/\.[^.]+$/, ""));
+          for (const ad of archDirs){
+            let list = [];
+            try { list = fs.readdirSync(ad); } catch { continue; }
+            for (const n of list){
+              const nb = n.replace(/\.[^.]+$/, "");
+              const hit = bases.some(b => nb === b || (nb.startsWith(b) && /^_\d+$/.test(nb.slice(b.length))));
+              if (!hit) continue;
+              try { fs.unlinkSync(path.join(ad, n)); purgedCount++; } catch {}
+            }
+          }
+        }
+        // 缩略图目录整个删掉
+        const td = albumThumbDirOf(sc, album);
+        if (td && fs.existsSync(td)){
+          try { fs.rmSync(td, { recursive: true, force: true }); } catch {}
+        }
+        let ok = true;
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch { ok = false; }
+        // 归档归属：purge 时整条记录作废，否则只清掉 result 字段（记录留着，便于从「已处理」找回）
+        const inboxChanged = editInboxTargets(sc, (cur, it) => {
+          const pre = album + "/";
+          if (!cur.startsWith(pre)) return null;
+          if (purge) return false;
+          // 不彻底删：记录留着（「已处理」里的原图还能找回），只把相册归属摘掉
+          try { delete it.result; } catch {}
+          return null;
+        });
+        const published = ok ? publishIfAsked(sc, !!(j && j.publish)) : false;
+        json(res, ok ? 200 : 500, { ok, album, removed: imgs.length, purged: purgedCount, inboxChanged, published });
+      });
+    }
+
     // GET /thumb?p=<rel>&site=<key> — serve a thumbnail（P1：需鉴权）
     if (req.method === "GET" && req.url.split("?")[0] === "/thumb"){
       if (!authed){ return deny(401, "unauthorized"); }
