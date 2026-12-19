@@ -27,6 +27,14 @@ const MAX_RAW  = 200 * 1024 * 1024;  // raw cap (videos OK)
 
 // ---- live upload tracker (feeds the desktop monitor window) ----
 const inflight = new Map(); // id -> {id,name,received,total,site}
+
+// 缩略图任务的 in-flight 去重表（v2.1.1 修复）。
+// videoThumb / imageThumb 都会在这里登记同一个 key 的 Promise：同一张图被
+// 连点几次或列表一次性拉取时，只跑一次 ffmpeg，其余等同一个结果。
+// 注：c8e862d（安全批）引入这两处使用时漏了声明，导致 webp 缺失的兜底路径
+// 与视频首帧路径一进来就抛 ReferenceError（500）。正常相册浏览读现成 webp，
+// 不走这里，所以线上一直没暴露——由 bridge-media.test.js 抓到。
+const thumbJobs = new Map(); // key -> Promise
 const recent = [];          // [{id,name,tag,received,ts,site}] newest first
 const RECENT_MAX = 30;
 function trackStart(id, name, total, siteName){ inflight.set(id, { id, name, received: 0, total: total || 0, ts: Date.now(), site: siteName || "" }); }
@@ -194,13 +202,44 @@ function locateMedia(sc, id){
 function ffmpegBin(){
   if (process.env.FFMPEG_BIN) return process.env.FFMPEG_BIN;
   try {
-    const toolsDir = path.resolve(__dirname, "..", "..", "tools", "ffmpeg");
-    for (const d of fs.readdirSync(toolsDir)){
-      const p = path.join(toolsDir, d, "bin", "ffmpeg.exe");
-      if (isFile(p)) return p;
+    // v2.1.1 修复：原来只找 <仓库>/tools/ffmpeg，但这个目录不存在——
+    // ffmpeg 实际装在**工作区根**的 tools/ffmpeg（和 personal-website 同级），
+    // 于是每次都悄悄回退到字符串 "ffmpeg"，靠系统 PATH 撞运气。PATH 里没有
+    // 或版本不对时，视频首帧与 webp 缺失的兜底缩略图就全是 404。
+    // 现在按「越靠外越优先」的顺序试两处，谁先命中用谁。
+    const candidates = [
+      path.resolve(__dirname, "..", "..", "..", "tools", "ffmpeg"), // 工作区根/tools/ffmpeg
+      path.resolve(__dirname, "..", "..", "tools", "ffmpeg")        // 旧位置（兼容）
+    ];
+    for (const toolsDir of candidates){
+      let dirs = [];
+      try { dirs = fs.readdirSync(toolsDir); } catch { continue; }
+      for (const d of dirs){
+        const p = path.join(toolsDir, d, "bin", "ffmpeg.exe");
+        if (isFile(p)) return p;
+      }
     }
   } catch {}
   return "ffmpeg";
+}
+
+/**
+ * 跑一次 ffmpeg 并等它真的结束（v2.1.1 修复）。
+ *
+ * 原先写的是 `await cp.execFile(bin, args, {stdio:"ignore"})` —— 但 child_process
+ * 的 execFile **不传 callback 时返回 ChildProcess 对象，不是 Promise**。await 一个
+ * 普通对象会立刻完成，于是下一行 `isFile(out)` 在 ffmpeg 还没启动时就返回 false，
+ * 缩略图恒为 null → 视频首帧永远 404。imageThumb 也是同一处写法，只是因为
+ * /mediathumb 对图片有「缩略图失败就回原图」的兜底，症状被掩盖了。
+ *
+ * stdio 仍用 ignore（ffmpeg 的进度输出没价值），但失败时把错误码带出来。
+ */
+function runFfmpeg(bin, args){
+  return new Promise((resolve, reject) => {
+    cp.execFile(bin, args, { timeout: 20000, stdio: "ignore" }, (err) => {
+      if (err) reject(err); else resolve(true);
+    });
+  });
 }
 
 // 视频首帧抽到 <thumbsDir>/.vthumb/<id>.jpg 并缓存（P1-16：异步 execFile + in-flight 去重）
@@ -214,9 +253,12 @@ function videoThumb(sc, id, file){
     p = (async () => {
       try { fs.mkdirSync(dir, { recursive: true }); } catch {}
       try {
-        await cp.execFile(ffmpegBin(), ["-ss", "0.5", "-i", file, "-frames:v", "1", "-vf", "scale='min(720,iw)':-2", "-q:v", "4", "-y", out],
-          { timeout: 20000, stdio: "ignore" });
-      } catch {}
+        await runFfmpeg(ffmpegBin(), ["-ss", "0.5", "-i", file, "-frames:v", "1", "-vf", "scale='min(720,iw)':-2", "-q:v", "4", "-y", out]);
+      } catch (e){
+        // v2.1.1：抽帧失败以前是彻底静默的，排查时只能看到 404。
+        // 记一条原因（bin/输入/输出路径 + 错误码），便于定位是缺 ffmpeg 还是输入不合法。
+        try { console.error("[vthumb]", JSON.stringify({ bin: ffmpegBin(), file, out, err: (e && (e.code || e.message)) || String(e) })); } catch {}
+      }
       thumbJobs.delete(key);
       return isFile(out) ? out : null;
     })();
@@ -236,8 +278,7 @@ function imageThumb(sc, id, file){
     p = (async () => {
       try { fs.mkdirSync(dir, { recursive: true }); } catch {}
       try {
-        await cp.execFile(ffmpegBin(), ["-i", file, "-frames:v", "1", "-vf", "scale='min(720,iw)':-2", "-q:v", "5", "-y", out],
-          { timeout: 20000, stdio: "ignore" });
+        await runFfmpeg(ffmpegBin(), ["-i", file, "-frames:v", "1", "-vf", "scale='min(720,iw)':-2", "-q:v", "5", "-y", out]);
       } catch {}
       thumbJobs.delete(key);
       return isFile(out) ? out : null;
@@ -1003,13 +1044,17 @@ function startServer(cfg){
       return;
     }
 
-    // POST /album/delete {site, album, files:[名]} — 删照片（连带删旁车 txt 与缩略图）
+    // POST /album/delete {site, album, files:[名], purge:bool}
+    // v2.1.1：删「一张照片的全部痕迹」——网站上的成品、配文旁车、缩略图、
+    // 封面指针，以及电脑端「待上传/已处理」里的原图归档，外加 _inbox.json 里的记录。
+    // purge=false 只删网站侧（保留原图，方便找回）；手机端默认传 true。
     if (req.method === "POST" && req.url.split("?")[0] === "/album/delete"){
       if (!authed){ return deny(401, "unauthorized"); }
       const sc = resolveSite(req);
       return readBody(req, res, async (j) => {
         const album = String((j && j.album) || "");
         const files = Array.isArray(j && j.files) ? j.files : [];
+        const purge = !!(j && j.purge);
         if (!album || !files.length) return json(res, 400, { error: "missing album/files" });
         if (sc.albumsMode === "profile"){
           return json(res, 400, { error: "profile 站点不支持在这里删照片，请在 profile.json 里改" });
@@ -1017,21 +1062,75 @@ function startServer(cfg){
         const dir = path.resolve(path.join(sc.siteRoot, sc.albumsDir, album));
         const root = path.resolve(path.join(sc.siteRoot, sc.albumsDir));
         if (!dir.startsWith(root + path.sep)) return deny(400, "bad album");
-        const removed = [], failed = [];
+        // 缩略图目录：content/daily → daily（与 listAlbumPhotos 同一套映射）
+        const thumbDir = path.join(sc.siteRoot, sc.thumbsDir, sc.albumsDir.replace(/^content\//, ""), album);
+        const removed = [], failed = [], purged = [];
+        // 读一次 inbox，全部删完再写回（每张图都读写一次 JSON 太浪费）
+        let inbox = null, inboxPath = null;
+        if (purge){
+          inboxPath = path.join(sc.uploadRoot, "_inbox.json");
+          try { inbox = JSON.parse(fs.readFileSync(inboxPath, "utf8")); } catch { inbox = null; }
+          if (!Array.isArray(inbox)) inbox = null;
+        }
+        const del = (p) => { try { fs.unlinkSync(p); return true; } catch { return false; } };
         for (const f of files){
           const nm = path.basename(String(f));
           if (!MEDIA_IMG_RE.test(nm)) { failed.push(nm); continue; }
           const fp = path.resolve(dir, nm);
           if (!fp.startsWith(dir + path.sep)) { failed.push(nm); continue; }
+          const base = nm.replace(/\.[^.]+$/, "");
+          let ok = false;
+          try { fs.unlinkSync(fp); ok = true; } catch (e){ if (e.code === "ENOENT") ok = true; }
+          if (!ok) { failed.push(nm); continue; }
+          del(path.join(dir, base + ".txt"));
+          del(path.join(thumbDir, base + ".webp"));
+          // 封面指针指向这张图 → 一起清掉，否则站点会引用一个不存在的文件
           try {
-            fs.unlinkSync(fp);
-            const base = nm.replace(/\.[^.]+$/, "");
-            try { fs.unlinkSync(path.join(dir, base + ".txt")); } catch {}
-            try { fs.unlinkSync(path.join(sc.siteRoot, sc.thumbsDir, sc.albumsDir.replace(/^content\//, ""), album, base + ".webp")); } catch {}
-            removed.push(nm);
-          } catch { failed.push(nm); }
+            const coverTxt = path.join(dir, "_cover.txt");
+            if (fs.existsSync(coverTxt) && fs.readFileSync(coverTxt, "utf8").trim() === base) del(coverTxt);
+          } catch {}
+          removed.push(nm);
+          if (!purge || !inbox) continue;
+          // 原图归档：/album/delete 只拿到网站上的成品名，用「同名基名」在
+          // 待上传/已处理 里找。process-uploads 归档时用的是上传名（= base），
+          // 重名会加 _2/_3 后缀，所以这里按前缀匹配兜底。
+          // 三个落点都扫：已处理（长期归档）、待压缩/已压缩（流水线中间产物）。
+          // 后两个在工作区根下（与 uploadRoot 同级），process-uploads.js 里叫 STAGE/DONE。
+          const wsRoot = path.dirname(path.resolve(sc.uploadRoot));
+          const archDirs = [
+            path.join(sc.uploadRoot, "已处理"),
+            path.join(wsRoot, "待压缩"),
+            path.join(wsRoot, "已压缩")
+          ];
+          for (const ad of archDirs){
+            let names = [];
+            try { names = fs.readdirSync(ad); } catch { continue; }
+            for (const n of names){
+              const nb = n.replace(/\.[^.]+$/, "");
+              // 只认「同名」或「同名_数字」两种形态，避免误删同前缀的别的图
+              const sameName = nb === base || /^_\d+$/.test(nb.slice(base.length));
+              if (!sameName) continue;
+              if (del(path.join(ad, n))) purged.push(path.basename(ad) + "/" + n);
+            }
+          }
+          // inbox 记录：status=processed 且 file 指向刚删掉的那份
+          const before = inbox.length;
+          const kept = inbox.filter(it => {
+            if (!it) return false;
+            const fl = String(it.file || "");
+            if (it.status !== "processed") return true;
+            const bn = path.basename(fl).replace(/\.[^.]+$/, "");
+            return !(bn === base || bn.startsWith(base + "_"));
+          });
+          if (kept.length !== before){
+            inbox = kept;
+            purged.push("_inbox.json −" + (before - kept.length));
+          }
         }
-        json(res, 200, { ok: true, removed, failed });
+        if (purge && inbox && inboxPath){
+          try { fs.writeFileSync(inboxPath, JSON.stringify(inbox, null, 2), "utf8"); } catch {}
+        }
+        json(res, 200, { ok: true, removed, failed, purged, purge });
       });
     }
 
