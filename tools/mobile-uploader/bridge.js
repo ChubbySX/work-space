@@ -21,6 +21,9 @@ const net = require("net");
 const { pipeline } = require("stream/promises"); // P1-15：stream.pipeline 替代 .pipe（流错误不再悬挂/漏清理）
 // v2.0.0 #10 重复文件拦截：内容指纹（前 1 MB + 总长，与 App 端 Kotlin 实现逐字节一致）
 const { HEAD_BYTES, fingerprintOfBuffer, fingerprintOfFile } = require("./fingerprint");
+// v2.3.0：回收站（#9）与「日常」待办/速查卡（#17/#18）的数据层
+const trash = require("./trash-store");
+const daily = require("./daily-store");
 
 const MAX_BODY = 12 * 1024 * 1024;   // base64 cap (legacy path)
 const MAX_RAW  = 200 * 1024 * 1024;  // raw cap (videos OK)
@@ -1065,6 +1068,9 @@ function startServer(cfg){
         // 缩略图目录：content/daily → daily（与 listAlbumPhotos 同一套映射）
         const thumbDir = path.join(sc.siteRoot, sc.thumbsDir, sc.albumsDir.replace(/^content\//, ""), album);
         const removed = [], failed = [], purged = [];
+        // v2.3.0 场景 #9：原图不再直接 unlink，先挪进站点自己的回收站（30 天可还原）。
+        // trashDir 放在 uploadRoot 下，和 _inbox.json 同级，按站点天然隔离。
+        const trashed = [];
         // 读一次 inbox，全部删完再写回（每张图都读写一次 JSON 太浪费）
         let inbox = null, inboxPath = null;
         if (purge){
@@ -1090,7 +1096,11 @@ function startServer(cfg){
             if (fs.existsSync(coverTxt) && fs.readFileSync(coverTxt, "utf8").trim() === base) del(coverTxt);
           } catch {}
           removed.push(nm);
-          if (!purge || !inbox) continue;
+          // v2.3.0 #9：原图归档的处理不再受「有没有 _inbox.json」限制。
+          // 旧代码这里是 `if (!purge || !inbox) continue;`——inbox 读失败（文件不存在/
+          // 损坏）时连归档都跳过，原图会留在电脑上变成孤儿文件，而用户以为删干净了。
+          // 归档扫描只依赖 purge 开关，inbox 清理单独判。
+          if (!purge) continue;
           // 原图归档：/album/delete 只拿到网站上的成品名，用「同名基名」在
           // 待上传/已处理 里找。process-uploads 归档时用的是上传名（= base），
           // 重名会加 _2/_3 后缀，所以这里按前缀匹配兜底。
@@ -1110,9 +1120,26 @@ function startServer(cfg){
               // 只认「同名」或「同名_数字」两种形态，避免误删同前缀的别的图
               const sameName = nb === base || /^_\d+$/.test(nb.slice(base.length));
               if (!sameName) continue;
-              if (del(path.join(ad, n))) purged.push(path.basename(ad) + "/" + n);
+              // v2.3.0 #9：改成进回收站而不是直接删（三个归档目录 origin 各不同）
+              const origin = ad.endsWith("已处理") ? "processed"
+                : ad.endsWith("待压缩") ? "pending"
+                : ad.endsWith("已压缩") ? "compressed" : "processed";
+              // v2.3.1 M1：把这条文件在 inbox 里原本的**整条记录**存进回收站 meta
+              // （含 file / publishedAt / processedAt），还原时才能精确补回上传历史。
+              // 不传的话还原后历史就永久丢了，而且指纹索引仍是 onSite=true，
+              // 用户重传同一张图会被判「已传过」跳过——既查不到也传不上去。
+              const inboxRecord = origin === "processed" && inbox
+                ? (inbox.find(it => it && it.status === "processed" &&
+                    path.basename(String(it.file || "")) === n) || null)
+                : null;
+              const m = trash.moveToTrash(sc, path.join(ad, n), { album, origin, inboxRecord });
+              if (m) {
+                purged.push(path.basename(ad) + "/" + n);
+                trashed.push(m.id);
+              }
             }
           }
+          if (!inbox) continue;
           // inbox 记录：status=processed 且 file 指向刚删掉的那份
           const before = inbox.length;
           const kept = inbox.filter(it => {
@@ -1130,7 +1157,7 @@ function startServer(cfg){
         if (purge && inbox && inboxPath){
           try { fs.writeFileSync(inboxPath, JSON.stringify(inbox, null, 2), "utf8"); } catch {}
         }
-        json(res, 200, { ok: true, removed, failed, purged, purge });
+        json(res, 200, { ok: true, removed, failed, purged, purge, trashed });
       });
     }
 
@@ -1401,6 +1428,11 @@ function startServer(cfg){
         try { names = fs.readdirSync(dir); } catch {}
         const imgs = names.filter(f => MEDIA_IMG_RE.test(f));
         let purgedCount = 0;
+        // v2.3.0 #9：删整相册也要能还原，所以原图逐个挪进回收站，不再整目录 rmSync。
+        // 之前这里是 `fs.rmSync(dir, {recursive:true})` —— 图片连同 .txt/_cover.txt 一起没了，
+        // 用户点「删除」后没有任何找回入口。现在只对图片调 moveToTrash，其余附属文件照旧删。
+        const trashed = [];
+        const trashFailed = [];
         if (purge){
           // 与 /album/delete 同一套「同名或同名_数字」匹配，避免误删同前缀的别的图
           const wsRoot = path.dirname(path.resolve(sc.uploadRoot));
@@ -1413,32 +1445,78 @@ function startServer(cfg){
           for (const ad of archDirs){
             let list = [];
             try { list = fs.readdirSync(ad); } catch { continue; }
+            // 归档目录 origin 与 /album/delete 保持一致，回收站列表才能标出原图来自哪一步
+            const origin = ad.endsWith("已处理") ? "processed"
+              : ad.endsWith("待压缩") ? "pending"
+              : ad.endsWith("已压缩") ? "compressed" : "processed";
             for (const n of list){
               const nb = n.replace(/\.[^.]+$/, "");
               const hit = bases.some(b => nb === b || (nb.startsWith(b) && /^_\d+$/.test(nb.slice(b.length))));
               if (!hit) continue;
-              try { fs.unlinkSync(path.join(ad, n)); purgedCount++; } catch {}
+              const m = trash.moveToTrash(sc, path.join(ad, n), { album, origin });
+              if (m) { trashed.push(m.id); purgedCount++; } else { trashFailed.push(path.basename(ad) + "/" + n); }
             }
           }
         }
-        // 缩略图目录整个删掉
+        // 缩略图目录：缩略图可再生，不进回收站，但**必须跟相册目录同进退**——
+        // 如果上面因为某张图没挪进回收站而保留了相册，这里却把缩略图删了，
+        // 用户重试时看到的就是一排空白格子，会以为图已经坏了。
         const td = albumThumbDirOf(sc, album);
-        if (td && fs.existsSync(td)){
-          try { fs.rmSync(td, { recursive: true, force: true }); } catch {}
-        }
+        const dropThumbs = () => {
+          if (td && fs.existsSync(td)){
+            try { fs.rmSync(td, { recursive: true, force: true }); } catch {}
+          }
+        };
+        // 相册目录里的图片先挪进回收站，再清目录。
+        //
+        // 关键：purge 时**不能**在挪完就无条件 rmSync 整个目录——moveToTrash 失败的图
+        // 还躺在目录里，rmSync 会把它们永久删掉，而响应里却报「没进回收站」。
+        // 用户看到「3 张没进回收站」会以为还能从哪儿找回来，实际已经被删了。
+        // 所以只要有一张失败，就整个目录都不动，让用户能重试。
         let ok = true;
-        try { fs.rmSync(dir, { recursive: true, force: true }); } catch { ok = false; }
+        // 相册里真正挪进回收站的张数。trashed 里还混着归档目录的原图（已处理/待压缩/已压缩），
+        // 直接用 trashed.length 当 removed 会多报，所以单独数。
+        let albumTrashed = 0;
+        if (purge){
+          for (const f of imgs){
+            const m = trash.moveToTrash(sc, path.join(dir, f), { album, origin: "album" });
+            if (m) { trashed.push(m.id); albumTrashed++; }
+            else trashFailed.push(album + "/" + f);
+          }
+          if (trashFailed.length === 0){
+            // 图片全挪走了，剩下的 .txt / _cover.txt 是派生数据，跟着目录一起清
+            try { fs.rmSync(dir, { recursive: true, force: true }); } catch { ok = false }
+            dropThumbs();
+          }
+          // 有失败就保留目录（ok 仍为 true：没删成不等于操作出错，
+          // trashFailed 已经把这批文件名报给 App 了）
+        } else {
+          // 只删网站：目录里的就是网站成品，删掉即可（原图在「已处理」另有一份）
+          try { fs.rmSync(dir, { recursive: true, force: true }); } catch { ok = false }
+          dropThumbs();
+        }
         // 归档归属：purge 时整条记录作废，否则只清掉 result 字段（记录留着，便于从「已处理」找回）
+        // 失败保护生效时（有图没挪进回收站）不清记录——否则「记录没了但文件还在」，
+        // 用户重试时会看到一批没人认领的孤儿文件。
         const inboxChanged = editInboxTargets(sc, (cur, it) => {
           const pre = album + "/";
           if (!cur.startsWith(pre)) return null;
-          if (purge) return false;
+          if (purge) return trashFailed.length === 0 ? false : null;
           // 不彻底删：记录留着（「已处理」里的原图还能找回），只把相册归属摘掉
           try { delete it.result; } catch {}
           return null;
         });
         const published = ok ? publishIfAsked(sc, !!(j && j.publish)) : false;
-        json(res, ok ? 200 : 500, { ok, album, removed: imgs.length, purged: purgedCount, inboxChanged, published });
+        // trashed / trashFailed 与 /album/delete 同名字段，App 端一套解析就能处理两种删除。
+        //
+        // removed 必须是**相册里真的删掉了**的张数：失败保护生效时图还在原处，
+        // 报 imgs.length 会让界面显示「已删除相册（3 张）」而实际上目录还原封不动。
+        // 注意不能用 trashed.length —— 里面还混着归档目录的原图。
+        const removedCount = purge ? albumTrashed : imgs.length;
+        json(res, ok ? 200 : 500, {
+          ok, album, removed: removedCount, purged: purgedCount,
+          trashed, trashFailed, inboxChanged, published
+        });
       });
     }
 
@@ -2447,6 +2525,215 @@ function startServer(cfg){
       inflight.delete(id);
       json(res, 200, { ok: true });
       return;
+    }
+
+    // ================= v2.3.0 场景 #9：回收站 =================
+    // 删除不再「真删」，原图先挪进 <uploadRoot>/.trash/，30 天后由 listTrash 顺手清掉。
+    // 还原要按 meta.origin 放回**原来那个目录**，不能一律丢回相册——
+    // 一张「已压缩」的中间产物被还原到相册里，会变成站点上一个多余的图。
+    const restoreDirOf = (sc, meta) => {
+      const wsRoot = path.dirname(path.resolve(sc.uploadRoot));
+      switch (meta.origin){
+        case "processed": return path.join(sc.uploadRoot, "已处理");
+        case "pending":   return path.join(wsRoot, "待压缩");
+        case "compressed":return path.join(wsRoot, "已压缩");
+        default:
+          if (!meta.album) return null;
+          return path.join(sc.siteRoot, sc.albumsDir, meta.album);
+      }
+    };
+
+    if (req.method === "GET" && req.url.split("?")[0] === "/trash"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      const items = trash.listTrash(sc).map(m => ({
+        id: m.id, name: m.name, album: m.album, origin: m.origin,
+        deletedAt: m.deletedAt, expireAt: m.expireAt, size: m.size
+      }));
+      return json(res, 200, { ok: true, items, retentionDays: Math.round(trash.RETENTION_MS / 86400000) });
+    }
+
+    // GET /trash/thumb?id=xxx — 回收站条目的原图（v2.3.0 #9）
+    //
+    // 为什么需要单独一条：App 的回收站列表要显示缩略图，但 /thumb?p= 只从
+    // sc.thumbsDir 取，而回收站里的文件在 <uploadRoot>/.trash/<id>/ 下，
+    // 两边目录不同、id 体系也不同（回收站 id 是随机 hex，不是 inbox id）。
+    // 直接把原图发回去而不现生成 webp：回收站条目数量有限（30 天窗口），
+    // 生成缩略图要读整张原图 + 编码，比直发更慢，而且这些文件本来就要被删。
+    if (req.method === "GET" && req.url.split("?")[0] === "/trash/thumb"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const u = url(); if (!u) return deny(400, "bad uri");
+      const id = String(u.searchParams.get("id") || "").trim();
+      if (!id){ return json(res, 400, { error: "missing id" }); }
+      const sc = resolveSite(req);
+      const fp = trash.fileOf(sc, id);
+      if (!fp){ return json(res, 404, { error: "not found" }); }
+      const ext = path.extname(fp).toLowerCase();
+      const type = ext === ".png" ? "image/png"
+        : ext === ".webp" ? "image/webp"
+        : ext === ".gif" ? "image/gif"
+        : ext === ".heic" || ext === ".heif" ? "image/heic"
+        : "image/jpeg";
+      let size = 0;
+      try { size = fs.statSync(fp).size; } catch {}
+      const h = { "Content-Type": type, "Cache-Control": "private, max-age=300" };
+      if (size > 0) h["Content-Length"] = String(size);
+      res.writeHead(200, h);
+      pipeline(fs.createReadStream(fp), res).catch(() => { try { res.end(); } catch {} });
+      return;
+    }
+
+    // POST /trash/restore {ids:[...]} — 还原全部或指定几条
+    if (req.method === "POST" && req.url.split("?")[0] === "/trash/restore"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return readBody(req, res, async (j) => {
+        const ids = Array.isArray(j && j.ids) ? j.ids.map(String) : [];
+        if (!ids.length) return json(res, 400, { error: "missing ids" });
+        const done = [], skipped = [];
+        // v2.3.1 M1：还原要把上传历史补回去。
+        // 先读一次 inbox（删的时候每条都读写一次太浪费，这里同理批量处理）。
+        let inbox = null;
+        try {
+          const r = readInbox(sc.uploadRoot);
+          if (r.ok) inbox = r.arr;
+        } catch {}
+        let historyRestored = 0;
+        for (const id of ids){
+          // 先读 meta 才知道该放回哪个目录（origin 决定落点，见 restoreDirOf）
+          const meta = trash.metaOf(sc, id);
+          if (!meta) { skipped.push(id); continue; }
+          const target = restoreDirOf(sc, meta);
+          const dest = target ? trash.restoreFromTrash(sc, id, target) : false;
+          if (!dest) { skipped.push(id); continue; }
+          done.push(id);
+          // v2.3.1 M1：把删除时存下来的那条 inbox 记录补回去。
+          // 不补的后果（t15 必修项）：还原的图在上传历史里查不到「已上传网站」，
+          // 但 _fingerprints.json 里仍是 onSite=true → 用户重传同一张会被判「已传过」跳过，
+          // 于是这张图既不在历史里、也传不上去，只有清指纹索引才能自救。
+          //
+          // 必须用 dest（还原后的真实路径）重写 file 字段：freeName 撞名时会改成
+          // xxx_restored.jpg，照抄快照里的旧 file 会指向一个不存在的文件。
+          const snap = meta.inboxRecord;
+          if (inbox && snap && snap.status === "processed"){
+            const rel = path.relative(path.resolve(sc.uploadRoot), dest).split(path.sep).join("/");
+            if (rel && !rel.startsWith("..")){
+              // 同一 id 已在 inbox 里（理论上不会，还原后 id 被复用除外）就先剔除，避免重复
+              const clean = inbox.filter(it => !it || String(it.id) !== String(snap.id));
+              clean.push({ ...snap, file: rel });
+              inbox = clean;
+              historyRestored++;
+            }
+          }
+        }
+        if (inbox && historyRestored > 0){
+          try { writeInbox(sc.uploadRoot, inbox); } catch {}
+        }
+        json(res, 200, { ok: true, restored: done.length, skipped: skipped.length,
+                         historyRestored, done, skippedIds: skipped });
+      });
+    }
+
+    // POST /trash/purge {ids:[...]} — 彻底删除指定几条
+    if (req.method === "POST" && req.url.split("?")[0] === "/trash/purge"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return readBody(req, res, async (j) => {
+        const ids = Array.isArray(j && j.ids) ? j.ids.map(String) : [];
+        if (!ids.length) return json(res, 400, { error: "missing ids" });
+        let n = 0;
+        for (const id of ids) if (trash.purgeOne(sc, id)) n++;
+        json(res, 200, { ok: true, purged: n, failed: ids.length - n });
+      });
+    }
+
+    // POST /trash/empty — 清空回收站
+    if (req.method === "POST" && req.url.split("?")[0] === "/trash/empty"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      const n = trash.purgeAll(sc);
+      return json(res, 200, { ok: true, purged: n });
+    }
+
+    // ================= v2.3.0 场景 #17：随手待办 =================
+    if (req.method === "GET" && req.url.split("?")[0] === "/todo"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return json(res, 200, { ok: true, items: daily.readTodos(sc) });
+    }
+
+    if (req.method === "POST" && req.url.split("?")[0] === "/todo"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return readBody(req, res, async (j) => {
+        const it = daily.addTodo(sc, j && j.text, j && j.due);
+        if (!it) return json(res, 400, { error: "missing text" });
+        json(res, 200, { ok: true, item: it });
+      });
+    }
+
+    // POST /todo/clear-done — 清掉已完成（必须排在 /todo/:id 之前，否则 "clear-done" 会被当成 id）
+    if (req.method === "POST" && req.url.split("?")[0] === "/todo/clear-done"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return json(res, 200, { ok: true, cleared: daily.clearDoneTodos(sc) });
+    }
+
+    {
+      const u0 = req.url.split("?")[0];
+      const todoId = u0.startsWith("/todo/") ? decodeURIComponent(u0.slice("/todo/".length)) : null;
+      if (todoId && req.method === "PATCH"){
+        if (!authed){ return deny(401, "unauthorized"); }
+        const sc = resolveSite(req);
+        return readBody(req, res, async (j) => {
+          const it = daily.updateTodo(sc, todoId, j || {});
+          if (!it) return json(res, 404, { error: "not found" });
+          json(res, 200, { ok: true, item: it });
+        });
+      }
+      if (todoId && req.method === "DELETE"){
+        if (!authed){ return deny(401, "unauthorized"); }
+        const sc = resolveSite(req);
+        const ok = daily.deleteTodo(sc, todoId);
+        return json(res, ok ? 200 : 404, ok ? { ok: true } : { error: "not found" });
+      }
+    }
+
+    // ================= v2.3.0 场景 #18：常用信息速查卡 =================
+    if (req.method === "GET" && req.url.split("?")[0] === "/kit"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return json(res, 200, { ok: true, items: daily.readKit(sc) });
+    }
+
+    if (req.method === "POST" && req.url.split("?")[0] === "/kit"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return readBody(req, res, async (j) => {
+        const it = daily.addKit(sc, j && j.title, j && j.kind, j && j.fields);
+        if (!it) return json(res, 400, { error: "missing title" });
+        json(res, 200, { ok: true, item: it });
+      });
+    }
+
+    {
+      const u0 = req.url.split("?")[0];
+      const kitId = u0.startsWith("/kit/") ? decodeURIComponent(u0.slice("/kit/".length)) : null;
+      if (kitId && req.method === "PATCH"){
+        if (!authed){ return deny(401, "unauthorized"); }
+        const sc = resolveSite(req);
+        return readBody(req, res, async (j) => {
+          const it = daily.updateKit(sc, kitId, j || {});
+          if (!it) return json(res, 404, { error: "not found" });
+          json(res, 200, { ok: true, item: it });
+        });
+      }
+      if (kitId && req.method === "DELETE"){
+        if (!authed){ return deny(401, "unauthorized"); }
+        const sc = resolveSite(req);
+        const ok = daily.deleteKit(sc, kitId);
+        return json(res, ok ? 200 : 404, ok ? { ok: true } : { error: "not found" });
+      }
     }
 
     if (req.method === "GET" && req.url.split("?")[0] === "/status"){
