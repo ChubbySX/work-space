@@ -205,6 +205,20 @@ window.SITE_DATA = {
     {
       "type": "album",
       "files": [
+        "content/daily/宿舍/cam_1797656798483.webp"
+      ],
+      "descs": [
+        "cam_1797656798483"
+      ],
+      "thumb": "content/.thumbs/daily/宿舍/cam_1797656798483.webp",
+      "title": "宿舍",
+      "date": "",
+      "desc": "",
+      "size": "1 张"
+    },
+    {
+      "type": "album",
+      "files": [
         "content/daily/工作日记/USB口钣金件.jpg",
         "content/daily/工作日记/制作个人主页的一晚.jpg",
         "content/daily/工作日记/实习与我的同事们.jpg",
@@ -265,7 +279,7 @@ window.SITE_DATA = {
         "回母校被当成“成功学长”，结果比高中生还社恐，根本插不进他们的话题。",
         "文官同学请的食堂饭，简简单单却香得很。",
         "逛新校区全程感叹：当年我们哪有他们这条件啊。",
-        "校门口的化学对联，元素符号拼出老学长们的心机祝福。",
+        "校门口的对联，元素符号拼出化学的心机祝福。",
         "返校和老同学聚在一起，勾肩搭背像一群小混混。"
       ],
       "thumb": "content/.thumbs/daily/我们都是“成功学长”/回去当“成功学长”传授经验.webp",
@@ -622,6 +636,10 @@ window.SITE_DATA = {
   ],
   "changelog": [
     {
+      "date": "2026-12-22 23:48",
+      "summary": "1.新增日常照：意味着已经离开了.txt、意味着马上就要见面啦.txt、故事的开始-青岛北站.txt、故事的结束-西安东站.txt 等15张；2.调整了 网页结构（index.html +1 -1）；站点数据（data.js +15 -1）"
+    },
+    {
       "date": "2026-12-07 13:27",
       "summary": "1.新增项目「昼夜求生」：生存建造 FPS，Unity 引擎开发，多会话协调搭建架构与玩法；2.项目进度同步：个人网站搭建 93%、托盘收纳盒 100% 已完成、本地对话服务终端 42% 已暂停、水弹的魔法 53% 已暂停；3.青岛北站钉点补上实拍配图；4.修复甘特图两处老问题——已完成项目（98%）误显示为进行中、百分比文字压在进度条上或被裁掉；5.修复项目卡进度条高度塌陷（flex 纵向被压成 0，完全不可见）；6.成长轨迹补记 2026.11 的两条里程碑"
     },
@@ -636,10 +654,6 @@ window.SITE_DATA = {
     {
       "date": "2026-12-02 15:52",
       "summary": "1.新增了 工具脚本（test-bridge-debug.js +276 -0）：新增 .statusCode、.code、.id、.length、.status"
-    },
-    {
-      "date": "2026-12-02 15:50",
-      "summary": "1.新增日常照：8688_0_1_2319467.jpg、8688_0_1_2319467.txt、potato chips万岁!.jpg、potato chips万岁!.txt 等12张；2.更新项目：Double Space.json、数据库运用于离子注入机器的实例.json、本地对话服务终端.json；3.调整了 个人资料（profile.json +2 -1）；网页结构（index.html +1 -1）；站点数据（data.js +67 -14）；工具脚本（bridge-ledger.test.js +2 -1）；工具脚本（bridge.js +32 -3）；工具脚本（test-bridge.js +4 -1）；4.新增了 工具脚本（bridge-download.test.js +120 -0）：新增 .tmp、.status、.H、.length、makeCfg()"
     }
   ],
   "mapMarkers": [
@@ -716,5 +730,5 @@ window.SITE_DATA = {
       ]
     }
   ],
-  "version": "1.25.0.190"
+  "version": "1.26.0.191"
 };
