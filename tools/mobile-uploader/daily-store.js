@@ -37,6 +37,20 @@ function clip(s, n = MAX_TEXT) {
   return t.length > n ? t.slice(0, n) : t;
 }
 
+// v2.4.6：客户端可以自带 id。
+// 离线创建的东西必须在联网后保住同一个 id，否则本地与远端会各存一份同样的条目。
+// 只放行「字母数字下划线横线、6~40 位」，避免拿 id 去塞路径或超长串。
+const CLIENT_ID_RE = /^[A-Za-z0-9_-]{6,40}$/;
+function clientId(v) {
+  return typeof v === "string" && CLIENT_ID_RE.test(v) ? v : null;
+}
+
+/** ISO 字符串兜底：只收能被 Date 认出来的，其余一律当作「现在」 */
+function isoOrNow(v) {
+  if (typeof v === "string" && v && !isNaN(Date.parse(v))) return v;
+  return new Date().toISOString();
+}
+
 // ---------------- 待办 ----------------
 
 function readTodos(sc) {
@@ -49,18 +63,53 @@ function saveTodos(sc, arr) {
   writeJson(todoFile(sc), arr.slice(0, MAX_ITEMS));
 }
 
-/** 加一条。返回新条目；文本为空返回 null。 */
-function addTodo(sc, text, due) {
+/**
+ * 加一条，或者（带 id 且已存在时）就地更新那一条 —— 即 upsert。
+ *
+ * v2.4.6 起接受客户端自带 id 与 createdAt。为什么必须：
+ * App 现在**先写本地再同步**，离线时创建的条目已经带着一个 id 了。
+ * 若服务端仍然自己 newId()，同一条待办会在两边各存一份，
+ * 联网后用户就会看到重复项，而且删掉其中一个另一个还在。
+ *
+ * 同一个 id 重复推送必须是幂等的（= 更新而非新增），这样「断网重连后补推一次」
+ * 才敢无条件重放。opts 里的 done / doneAt 也一并接受，让同步时能保住勾选状态。
+ *
+ * @param opts {id?, createdAt?, done?, doneAt?}
+ * @returns 条目；文本为空返回 null
+ */
+function addTodo(sc, text, due, opts) {
+  const o = opts || {};
   const t = clip(text);
   if (!t) return null;
   const arr = readTodos(sc);
+  const wantId = clientId(o.id);
+
+  if (wantId) {
+    const i = arr.findIndex(x => x.id === wantId);
+    if (i >= 0) {
+      // 已存在 → 幂等更新。done 只在明确给了布尔值时才动，
+      // 否则一次「只改文本」的推送会把用户刚勾掉的项又取消勾选。
+      const it = arr[i];
+      it.text = t;
+      if (typeof o.done === "boolean") {
+        it.done = o.done;
+        if (o.done) it.doneAt = isoOrNow(o.doneAt);
+        else it.doneAt = null;
+      }
+      if (typeof o.due === "string") it.due = clip(o.due, 32);
+      saveTodos(sc, arr);
+      return it;
+    }
+  }
+
   const item = {
-    id: newId(),
+    id: wantId || newId(),
     text: t,
-    done: false,
+    done: o.done === true,
     due: due ? clip(due, 32) : "",
-    createdAt: new Date().toISOString()
+    createdAt: isoOrNow(o.createdAt)
   };
+  if (item.done) item.doneAt = isoOrNow(o.doneAt);
   arr.unshift(item);
   saveTodos(sc, arr);
   return item;
@@ -122,7 +171,12 @@ function saveKit(sc, arr) {
  * fields 是 { key: value } 的扁平对象，key 只允许中英文、数字与下划线，
  * 这样 App 端渲染时不用管字段名里的特殊字符。
  */
-function addKit(sc, title, kind, fields) {
+/**
+ * 加一张卡；带 id 且已存在时改为就地更新（与 addTodo 同样的理由，见其注释）。
+ * @param opts {id?, createdAt?}
+ */
+function addKit(sc, title, kind, fields, opts) {
+  const o = opts || {};
   const t = clip(title, 60);
   if (!t) return null;
   const arr = readKit(sc);
@@ -134,12 +188,24 @@ function addKit(sc, title, kind, fields) {
       if (val) clean[k] = val;
     }
   }
+  const wantId = clientId(o.id);
+  if (wantId) {
+    const i = arr.findIndex(x => x.id === wantId);
+    if (i >= 0) {
+      const it = arr[i];
+      it.title = t;
+      if (KIT_KINDS.includes(kind)) it.kind = kind;
+      it.fields = clean;
+      saveKit(sc, arr);
+      return it;
+    }
+  }
   const item = {
-    id: newId(),
+    id: wantId || newId(),
     title: t,
     kind: KIT_KINDS.includes(kind) ? kind : "other",
     fields: clean,
-    createdAt: new Date().toISOString()
+    createdAt: isoOrNow(o.createdAt)
   };
   arr.unshift(item);
   saveKit(sc, arr);

@@ -2666,7 +2666,13 @@ function startServer(cfg){
       if (!authed){ return deny(401, "unauthorized"); }
       const sc = resolveSite(req);
       return readBody(req, res, async (j) => {
-        const it = daily.addTodo(sc, j && j.text, j && j.due);
+        // v2.4.6：把客户端带的 id / createdAt / done 一起传下去（离线同步要保住 id）
+        const it = daily.addTodo(sc, j && j.text, j && j.due, {
+          id: j && j.id,
+          createdAt: j && j.createdAt,
+          done: j && j.done,
+          doneAt: j && j.doneAt
+        });
         if (!it) return json(res, 400, { error: "missing text" });
         json(res, 200, { ok: true, item: it });
       });
@@ -2710,7 +2716,10 @@ function startServer(cfg){
       if (!authed){ return deny(401, "unauthorized"); }
       const sc = resolveSite(req);
       return readBody(req, res, async (j) => {
-        const it = daily.addKit(sc, j && j.title, j && j.kind, j && j.fields);
+        const it = daily.addKit(sc, j && j.title, j && j.kind, j && j.fields, {
+          id: j && j.id,
+          createdAt: j && j.createdAt
+        });
         if (!it) return json(res, 400, { error: "missing title" });
         json(res, 200, { ok: true, item: it });
       });
