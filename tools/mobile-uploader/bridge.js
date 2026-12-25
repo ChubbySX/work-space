@@ -227,20 +227,47 @@ function ffmpegBin(){
 }
 
 /**
- * 跑一次 ffmpeg 并等它真的结束（v2.1.1 修复）。
+ * 让 ffmpeg 把 JPEG 吐到 stdout，由**本进程**写盘（v2.4.7）。
  *
- * 原先写的是 `await cp.execFile(bin, args, {stdio:"ignore"})` —— 但 child_process
- * 的 execFile **不传 callback 时返回 ChildProcess 对象，不是 Promise**。await 一个
- * 普通对象会立刻完成，于是下一行 `isFile(out)` 在 ffmpeg 还没启动时就返回 false，
- * 缩略图恒为 null → 视频首帧永远 404。imageThumb 也是同一处写法，只是因为
- * /mediathumb 对图片有「缩略图失败就回原图」的兜底，症状被掩盖了。
+ * 这个函数取代了 v2.1.1 引入的 runFfmpeg（那个版本让 ffmpeg 自己写盘）。
+ * 注意 child_process.execFile **不传 callback 时返回 ChildProcess 对象而非 Promise**，
+ * await 它会立刻完成 —— v2.1.1 就是踩了这个坑，导致 isFile(out) 在 ffmpeg 启动前
+ * 就判 false、缩略图恒为 null。这里继续用 callback 版保证真的等进程结束。
  *
- * stdio 仍用 ignore（ffmpeg 的进度输出没价值），但失败时把错误码带出来。
+ * 不能让 ffmpeg 自己写的原因：本机的 tools/ffmpeg 目录下的 ffmpeg.exe 带着
+ * Low Mandatory Level 完整性标签（icacls 可见 Mandatory Label\Low Mandatory Level），
+ * 属于低完整性进程。
+ * 低完整性进程只能写同样被标记为 Low 的目录 —— 工作区里
+ * ai-assistant / couple-site / docs 恰好继承了 Low 标签所以写得进去，
+ * 而 personal-website 没有（等于 Medium），于是 ffmpeg 直接报
+ * "Error opening output files: Permission denied"（exit -13）。
+ *
+ * 症状是「相册里的视频永远没有封面」，且只在 personal-website 站点复现、
+ * couple-site 正常，极易被误判成路径或权限 bug。node 自身是 Medium 完整性，
+ * 写这些目录没问题，所以改成「ffmpeg 只管算（输出到 stdout）＋ node 落盘」。
  */
-function runFfmpeg(bin, args){
-  return new Promise((resolve, reject) => {
-    cp.execFile(bin, args, { timeout: 20000, stdio: "ignore" }, (err) => {
-      if (err) reject(err); else resolve(true);
+function runFfmpegJpeg(bin, args, out){
+  return new Promise((resolve) => {
+    const full = args.concat(["-f", "image2pipe", "-vcodec", "mjpeg", "-"]);
+    cp.execFile(bin, full, { timeout: 20000, maxBuffer: 32 * 1024 * 1024, encoding: "buffer" }, (err, stdout) => {
+      if (err){
+        try {
+          console.error("[thumb]", JSON.stringify({ bin, out, err: (err && (err.code || err.message)) || String(err) }));
+        } catch {}
+      }
+      const buf = Buffer.isBuffer(stdout) ? stdout : Buffer.alloc(0);
+      if (!buf.length) { resolve(false); return; }
+      try {
+        fs.mkdirSync(path.dirname(out), { recursive: true });
+        // 先写 .part 再 rename：半截 JPEG 留在缓存目录会被当成有效缩略图
+        const tmp = out + ".part";
+        fs.writeFileSync(tmp, buf);
+        fs.renameSync(tmp, out);
+        resolve(true);
+      } catch (e){
+        try { console.error("[thumb-write]", JSON.stringify({ out, err: (e && e.code) || String(e) })); } catch {}
+        resolve(false);
+      }
     });
   });
 }
@@ -255,13 +282,8 @@ function videoThumb(sc, id, file){
   if (!p){
     p = (async () => {
       try { fs.mkdirSync(dir, { recursive: true }); } catch {}
-      try {
-        await runFfmpeg(ffmpegBin(), ["-ss", "0.5", "-i", file, "-frames:v", "1", "-vf", "scale='min(720,iw)':-2", "-q:v", "4", "-y", out]);
-      } catch (e){
-        // v2.1.1：抽帧失败以前是彻底静默的，排查时只能看到 404。
-        // 记一条原因（bin/输入/输出路径 + 错误码），便于定位是缺 ffmpeg 还是输入不合法。
-        try { console.error("[vthumb]", JSON.stringify({ bin: ffmpegBin(), file, out, err: (e && (e.code || e.message)) || String(e) })); } catch {}
-      }
+      // v2.4.7：改走 stdout + node 落盘（ffmpeg 是低完整性进程，写不进本站点目录，见 runFfmpegJpeg 注释）
+      await runFfmpegJpeg(ffmpegBin(), ["-ss", "0.5", "-i", file, "-frames:v", "1", "-vf", "scale=min(720\\,iw):-2", "-q:v", "4"], out);
       thumbJobs.delete(key);
       return isFile(out) ? out : null;
     })();
@@ -280,9 +302,8 @@ function imageThumb(sc, id, file){
   if (!p){
     p = (async () => {
       try { fs.mkdirSync(dir, { recursive: true }); } catch {}
-      try {
-        await runFfmpeg(ffmpegBin(), ["-i", file, "-frames:v", "1", "-vf", "scale='min(720,iw)':-2", "-q:v", "5", "-y", out]);
-      } catch {}
+      // v2.4.7：同上，ffmpeg 输出到 stdout，node 负责写盘
+      await runFfmpegJpeg(ffmpegBin(), ["-i", file, "-frames:v", "1", "-vf", "scale=min(720\\,iw):-2", "-q:v", "5"], out);
       thumbJobs.delete(key);
       return isFile(out) ? out : null;
     })();

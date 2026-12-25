@@ -3,10 +3,26 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const cp = require('child_process');
 const { startServer } = require('./bridge.js');
+
+// v2.4.7：夹具放工程内的 .test-tmp（已在 .gitignore），不放系统临时目录。
+const TEST_TMP_ROOT = path.resolve(__dirname, '.test-tmp');
+
+// v2.4.7：本机 ffmpeg.exe 是**低完整性进程**（Low Mandatory Level），只能写同样标了
+// Low 的目录；系统临时目录和工作区内大多数目录都写不进去（exit -13 Permission denied）。
+// 所以测试里凡是要 ffmpeg 产出文件的地方，一律走「ffmpeg 输出到 stdout + node 落盘」，
+// 跟 bridge.js 里 videoThumb / imageThumb 的修法保持一致。
+// fmtArgs：追加到命令尾部的输出格式参数（默认 jpeg 到 stdout）
+function ffmpegToFile(args, out, fmtArgs) {
+  const tail = fmtArgs || ['-f', 'image2pipe', '-vcodec', 'mjpeg', '-'];
+  const r = cp.spawnSync(ffmpegBin(), args.concat(tail),
+    { timeout: 20000, maxBuffer: 32 * 1024 * 1024 });
+  if (r.status !== 0 || !r.stdout || !r.stdout.length) return false;
+  fs.writeFileSync(out, r.stdout);
+  return fs.existsSync(out);
+}
 
 const TOKEN = 'media-test-token';
 const PNG_1PX = Buffer.from(
@@ -27,7 +43,8 @@ function ffmpegBin() {
 }
 
 function makeFixture() {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-media-'));
+  fs.mkdirSync(TEST_TMP_ROOT, { recursive: true });
+  const tmp = fs.mkdtempSync(path.join(TEST_TMP_ROOT, 'media-'));
   const siteRoot = path.join(tmp, 'site');
   const uploadRoot = path.join(tmp, 'up');
   const albumDir = path.join(siteRoot, 'content', 'daily', '相册A');
@@ -42,12 +59,23 @@ function makeFixture() {
   // 待处理图片
   fs.writeFileSync(path.join(uploadRoot, 'pending.png'), PNG_1PX);
   // 待处理视频
-  let hasVideo = false;
-  try {
-    cp.execFileSync(ffmpegBin(), ['-f', 'lavfi', '-i', 'color=c=red:s=64x64:d=1', '-pix_fmt', 'yuv420p', '-y', path.join(uploadRoot, 'clip.mp4')],
-      { timeout: 20000, stdio: 'ignore' });
-    hasVideo = fs.existsSync(path.join(uploadRoot, 'clip.mp4'));
-  } catch {}
+  // mp4 走管道需要 fragmented 模式，否则 moov 在文件尾、stdout 拿不到可播放文件
+  const clip = path.join(uploadRoot, 'clip.mp4');
+  const hasVideo = ffmpegToFile(
+    ['-f', 'lavfi', '-i', 'color=c=red:s=64x64:d=1', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov'],
+    clip,
+    ['-f', 'mp4', '-']
+  );
+  // v2.4.7：ffmpeg 装了却没造出夹具 = 测试环境坏了，必须让用例失败而不是静默跳过。
+  // 之前就是在这里静默 return，导致「视频首帧」用例在 ffmpeg 写盘被拒时假绿灯（见故障库 BT-31）。
+  const ffmpegInstalled = (() => {
+    const bin = ffmpegBin();
+    if (bin !== 'ffmpeg') return fs.existsSync(bin);
+    try { cp.execFileSync(bin, ['-version'], { timeout: 5000, stdio: 'ignore' }); return true; } catch { return false; }
+  })();
+  if (!hasVideo && ffmpegInstalled) {
+    throw new Error('ffmpeg 可用但造不出视频夹具，视频相关用例会假通过——请检查 ffmpeg 的输出权限');
+  }
 
   const inbox = [
     { id: 'id-img-done', file: '待上传/pic.jpg', name: 'pic.jpg', status: 'processed', site: 'personal', result: { target: '相册A/pic.jpg' } },

@@ -3,3 +3,6 @@ _bridge_config.json
 # 测试运行期产物（test-bridge.js 临时创建/删除，不该进库）
 app-test/
 test-bridge-debug.js
+
+# 测试夹具根目录（v2.4.7：桥接测试在此建临时站点）
+.test-tmp/
