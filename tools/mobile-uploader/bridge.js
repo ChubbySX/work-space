@@ -24,6 +24,8 @@ const { HEAD_BYTES, fingerprintOfBuffer, fingerprintOfFile } = require("./finger
 // v2.3.0：回收站（#9）与「日常」待办/速查卡（#17/#18）的数据层
 const trash = require("./trash-store");
 const daily = require("./daily-store");
+// v2.5.0 全局搜索：六模块匹配的纯逻辑（不碰文件系统，便于单测）
+const searchLogic = require("./search-logic");
 
 const MAX_BODY = 12 * 1024 * 1024;   // base64 cap (legacy path)
 const MAX_RAW  = 200 * 1024 * 1024;  // raw cap (videos OK)
@@ -1066,6 +1068,106 @@ function startServer(cfg){
       all.sort((a, b) => b.mtime - a.mtime);
       json(res, 200, { total: all.length, photos: all.slice(0, limit) });
       return;
+    }
+
+    // GET /search?q=&from=&to=&site=&limit= — v2.5.0 全局搜索
+    //
+    // 一次请求跨六个模块（聊天 / 记账 / 待办 / 速查卡 / 回收站 / 相册）返回分组结果。
+    // 为什么由桥接统一搜而不是 App 端自己拉六份数据：App 现在每个模块的接口是分开的，
+    // 分别拉一遍要六次往返，而且相册的 /album/timeline 有 200 张上限，搜不到更早的照片。
+    //
+    // 时间范围 from/to 都是**本地日历日、两端包含**（边界定义写在 search-logic.js 里）。
+    // 没有时间戳的条目在设了范围时不出现——无法证明它落在范围内。
+    //
+    // 注意：聊天数据不在本进程里，要从 ai-assistant 的 8392 取；取不到就按空处理，
+    // 不让聊天那一组拖垮其余五组（记账/待办这些是本地读的，一定拿得到）。
+    if (req.method === "GET" && req.url.split("?")[0] === "/search"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const u = url(); if (!u) return deny(400, "bad uri");
+      const sc = resolveSite(req);
+      const q = u.searchParams.get("q") || "";
+      const range = searchLogic.makeRange(u.searchParams.get("from"), u.searchParams.get("to"));
+      const limit = Math.max(1, Math.min(searchLogic.MAX_PER_MODULE,
+        parseInt(u.searchParams.get("limit") || "20", 10) || 20));
+
+      // 记账：引擎在 load 时已经挂上，没有引擎（缺配置）就给空数组
+      let ledgerRows = [];
+      if (ledgerEngine) {
+        try { ledgerRows = ledgerEngine.getRecords({}) || []; } catch { ledgerRows = []; }
+      }
+
+      // 相册：**全量**扫描，不走 /album/timeline 的 200 上限
+      const albumRows = [];
+      if (sc.albumsMode === "profile"){
+        let prof = null;
+        try { prof = JSON.parse(fs.readFileSync(path.join(sc.siteRoot, "content", "profile.json"), "utf8")); } catch {}
+        for (const al of ((prof && prof.photos && prof.photos.albums) || [])){
+          const an = al.name || "";
+          for (const it of (al.items || [])){
+            const src = String(it.src || "");
+            const bn = path.basename(src).replace(/\.[^.]+$/, "");
+            let mtime = 0;
+            try { mtime = fs.statSync(path.join(sc.siteRoot, src)).mtimeMs; } catch {}
+            albumRows.push({ album: an, name: path.basename(src), base: bn, thumb: bn + ".webp",
+              caption: [it.title || "", it.desc || ""].filter(Boolean).join("\n"), mtime });
+          }
+        }
+      } else {
+        let dirs = [];
+        try { dirs = fs.readdirSync(path.join(sc.siteRoot, sc.albumsDir)); } catch {}
+        for (const name of dirs){
+          let st = null;
+          try { st = fs.statSync(path.join(sc.siteRoot, sc.albumsDir, name)); } catch { continue; }
+          if (!st.isDirectory()) continue;
+          for (const p of listAlbumPhotos(sc, name)){
+            let mtime = 0;
+            try { mtime = fs.statSync(path.join(sc.siteRoot, sc.albumsDir, name, p.name)).mtimeMs; } catch {}
+            albumRows.push({ album: name, name: p.name, base: p.base, thumb: p.thumb, caption: p.caption, mtime });
+          }
+        }
+      }
+
+      // 回收站：listTrash 会顺手清掉过期项，正是我们要的语义
+      let trashRows = [];
+      try { trashRows = trash.listTrash(sc) || []; } catch { trashRows = []; }
+
+      const local = {
+        ledger: ledgerRows,
+        todo: (() => { try { return daily.readTodos(sc) || []; } catch { return []; } })(),
+        kit: (() => { try { return daily.readKit(sc) || []; } catch { return []; } })(),
+        trash: trashRows,
+        album: albumRows,
+      };
+
+      // 聊天走 8392 的内部请求；失败不影响其余五组，只是 chat 组为空
+      fetchAssistantHistory((hist) => {
+        const r = searchLogic.aggregate(Object.assign({ chat: hist }, local), q, { limit, range });
+        if (!r.ok) return json(res, 400, r);
+        r.site = sc.key || "";
+        json(res, 200, r);
+      });
+      return;
+    }
+
+    // 取 ai-assistant 的聊天历史（内部调用，带 assistantToken）。拿不到就给空数组。
+    function fetchAssistantHistory(cb){
+      const done = (() => { let d = false; return (v) => { if (d) return; d = true; cb(v); }; })();
+      const req2 = http.request({
+        host: "127.0.0.1", port: assistantBridgePort, path: "/history", method: "GET",
+        headers: { Authorization: "Bearer " + assistantToken }, timeout: 3000,
+      }, (r2) => {
+        let buf = "";
+        r2.setEncoding("utf8");
+        r2.on("data", (d) => { buf += d; if (buf.length > 8 * 1024 * 1024) { buf = ""; } });
+        r2.on("end", () => {
+          let items = [];
+          try { const j = JSON.parse(buf); items = Array.isArray(j) ? j : (j && Array.isArray(j.items) ? j.items : []); } catch {}
+          done(items);
+        });
+      });
+      req2.on("timeout", () => { try { req2.destroy(); } catch {} done([]); });
+      req2.on("error", () => done([]));
+      req2.end();
     }
 
     // POST /album/delete {site, album, files:[名], purge:bool}

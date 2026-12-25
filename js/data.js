@@ -220,6 +220,8 @@ window.SITE_DATA = {
       "type": "album",
       "files": [
         "content/daily/工作日记/USB口钣金件.jpg",
+        "content/daily/工作日记/不想上课.webp",
+        "content/daily/工作日记/云雾缭绕的食堂.webp",
         "content/daily/工作日记/制作个人主页的一晚.jpg",
         "content/daily/工作日记/实习与我的同事们.jpg",
         "content/daily/工作日记/懂机加工吗？.jpg",
@@ -232,6 +234,8 @@ window.SITE_DATA = {
       ],
       "descs": [
         "机加工产线上的USB口钣金件，尺寸公差严到要用游标卡尺反复核对。",
+        "不想上课",
+        "云雾缭绕的食堂",
         "通宵做个人主页的那一晚，屏幕的光陪我到天亮。",
         "实习工位上并肩作战的同事们，厂房里最忙也最快乐的一段日子。",
         "车间里的机加工现场，刀屑翻飞间全是真功夫。",
@@ -246,7 +250,7 @@ window.SITE_DATA = {
       "title": "工作日记",
       "date": "",
       "desc": "既然人们无法避免的要工作，那不如开心一点咯？",
-      "size": "10 张"
+      "size": "12 张"
     },
     {
       "type": "album",
@@ -346,8 +350,11 @@ window.SITE_DATA = {
         "content/daily/美食就是好吃的意思！/potato chips万岁!.jpg",
         "content/daily/美食就是好吃的意思！/兼职的美味杂货面.jpg",
         "content/daily/美食就是好吃的意思！/海鲜面！其实也就那样.jpg",
+        "content/daily/美食就是好吃的意思！/源麦甜万万岁.webp",
+        "content/daily/美食就是好吃的意思！/源麦甜万岁.webp",
         "content/daily/美食就是好吃的意思！/漂亮饭.jpg",
         "content/daily/美食就是好吃的意思！/糯米饭.jpg",
+        "content/daily/美食就是好吃的意思！/芒果小蛋糕.webp",
         "content/daily/美食就是好吃的意思！/蟹黄面.jpg",
         "content/daily/美食就是好吃的意思！/超级厚实的面包.jpg",
         "content/daily/美食就是好吃的意思！/青岛可是有不少好吃的.jpg"
@@ -356,8 +363,11 @@ window.SITE_DATA = {
         "potato chips万岁!",
         "兼职那家店的美味杂货面，料多到汤都快溢出来。",
         "传闻中的海鲜面端上来，尝了一口——其实也就那样，但来都来了。",
+        "源麦甜万万岁",
+        "源麦甜万岁",
         "一份名副其实的漂亮饭，摆盘精致到舍不得下筷子。",
         "糯米饭",
+        "芒果小蛋糕",
         "一碗满到溢出的蟹黄面，蟹香浓得化不开。",
         "厚实得能当枕头用的面包，一口咬下去全是扎实的面香。",
         "青岛街头觅食，好吃的比想象中多得多。"
@@ -366,7 +376,7 @@ window.SITE_DATA = {
       "title": "美食就是好吃的意思！",
       "date": "",
       "desc": "",
-      "size": "8 张"
+      "size": "11 张"
     },
     {
       "type": "album",
@@ -636,6 +646,10 @@ window.SITE_DATA = {
   ],
   "changelog": [
     {
+      "date": "2026-12-25 13:25",
+      "summary": "1.新增日常照：意味着已经离开了.txt、故事的结束-西安东站.txt、超热闹的小吃街，不过没有排到糯米糍.txt、cam_1797656798483.txt 等20张；2.调整了 网页结构（index.html +1 -1）；站点数据（data.js +23 -1）；工具脚本（bridge.js +102 -0）：新增 .MAX_PER_MODULE、.siteRoot、.name、fetchAssistantHistory()；3.新增了 工具脚本（bridge-search.test.js +331 -0）：新增 .length、.ok、.title、.amount、.type；工具脚本（search-logic.js +315 -0）：新增 .length、.ts、.id、.deletedAt、.mtime"
+    },
+    {
       "date": "2026-12-22 23:48",
       "summary": "1.新增日常照：意味着已经离开了.txt、意味着马上就要见面啦.txt、故事的开始-青岛北站.txt、故事的结束-西安东站.txt 等15张；2.调整了 网页结构（index.html +1 -1）；站点数据（data.js +15 -1）"
     },
@@ -650,10 +664,6 @@ window.SITE_DATA = {
     {
       "date": "2026-12-02 18:42",
       "summary": "1.新增日常照：意味着已经离开了.jpg、意味着已经离开了.txt、意味着马上就要见面啦.jpg、意味着马上就要见面啦.txt 等11张；2.调整了 网页结构（index.html +1 -1）；站点数据（data.js +12 -2）"
-    },
-    {
-      "date": "2026-12-02 15:52",
-      "summary": "1.新增了 工具脚本（test-bridge-debug.js +276 -0）：新增 .statusCode、.code、.id、.length、.status"
     }
   ],
   "mapMarkers": [
@@ -730,5 +740,5 @@ window.SITE_DATA = {
       ]
     }
   ],
-  "version": "1.26.0.191"
+  "version": "1.27.0.192"
 };
