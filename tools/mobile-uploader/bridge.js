@@ -928,6 +928,38 @@ function startServer(cfg){
       return;
     }
 
+    // v2.5.1：情侣站相册的 item 列表（/albums 封面、/album/photos、/album/timeline 三处共用）
+    // 只读 profile.json 一次，避免三份代码各自解析、各自踩坑。
+    function profileAlbums(sc){
+      try {
+        const prof = JSON.parse(fs.readFileSync(path.join(sc.siteRoot, "content", "profile.json"), "utf8"));
+        return (prof && prof.photos && prof.photos.albums) || [];
+      } catch { return []; }
+    }
+
+    // v2.5.1：把「原文件路径 / 文件名」翻成 thumbsDir 下的相对路径（App 拿它拼 /thumb?p=）
+    //
+    // 为什么必须真的查文件系统而不是拼字符串：情侣站的 .thumbs 是**平铺**的，
+    // 而且两类文件的命名规则不同——
+    //   图片：<基名>.webp
+    //   视频：<基名>_poster.webp（封面由 make_posters.py 生成）
+    // 原来一律写 bn + ".webp"，于是情侣站所有视频缩略图 404（相册里视频格子一片空白）。
+    // 这里按候选顺序找，找到第一个真实存在的就返回；实在没有返回 null，
+    // App 侧 cover=null 就不会去请求 /thumb（不再产生一串 404）。
+    function thumbPathFor(sc, src){
+      const rel = String(src || "").replace(/\\/g, "/");
+      if (!rel) return null;
+      const bn = path.basename(rel).replace(/\.[^.]+$/, "");
+      const isVid = MEDIA_VID_RE.test(rel);
+      const cands = isVid
+        ? [bn + "_poster.webp", bn + ".webp"]
+        : [bn + ".webp", bn + "_poster.webp"];
+      for (const c of cands){
+        if (isFile(path.join(sc.siteRoot, sc.thumbsDir, c))) return c;
+      }
+      return null;
+    }
+
     // GET /albums?site=<key> — [{name, cover}] + fixedTags
     if (req.method === "GET" && req.url.split("?")[0] === "/albums"){
       if (!authed){ return deny(401, "unauthorized"); }
@@ -935,11 +967,18 @@ function startServer(cfg){
       let albums = [];
       if (sc.albumsMode === "profile") {
         // Couple-site: read album names from profile.json
-        try {
-          const profile = JSON.parse(fs.readFileSync(path.join(sc.siteRoot, "content", "profile.json"), "utf8"));
-          const al = (profile.photos && profile.photos.albums) || [];
-          albums = al.map(a => ({ name: a.title || a.name || "未命名", cover: null }));
-        } catch {}
+        // v2.5.1：cover 以前硬编码 null，于是相册列表层每一格都是空白（只有名字）。
+        // 现在取相册里**第一张有缩略图**的条目——优先图片，其次视频封面，
+        // 和 profile.json 里的排列顺序一致，用户看到的就是他自己挑的第一张。
+        albums = profileAlbums(sc).map(a => {
+          const items = a.items || [];
+          let cover = null;
+          for (const it of items){
+            const t = thumbPathFor(sc, it.src);
+            if (t){ cover = t; break; }
+          }
+          return { name: a.title || a.name || "未命名", cover };
+        });
       } else {
         // Personal-site: list directories in albumsDir (content/daily)
         try {
@@ -1018,7 +1057,9 @@ function startServer(cfg){
             name: path.basename(src),
             base: bn,
             caption: [it.title || "", it.desc || ""].filter(Boolean).join("\n"),
-            thumb: bn + ".webp",       // 情侣站 thumbs 是平铺的
+            // v2.5.1：情侣站 thumbs 是平铺的，且视频封面叫 <基名>_poster.webp；
+            // 原来一律写 bn + ".webp"，视频格子就永远 404 白屏。这里交给统一的查找函数。
+            thumb: thumbPathFor(sc, src),
             size: (() => { try { return fs.statSync(path.join(sc.siteRoot, src)).size; } catch { return 0; } })(),
             cover: false,
             idx: i
@@ -1047,7 +1088,8 @@ function startServer(cfg){
             const bn = path.basename(src).replace(/\.[^.]+$/, "");
             let mtime = 0;
             try { mtime = fs.statSync(path.join(sc.siteRoot, src)).mtimeMs; } catch {}
-            all.push({ album: al.name || "", name: path.basename(src), base: bn, thumb: bn + ".webp",
+            // v2.5.1：同上——视频走 <基名>_poster.webp，找不到给 null（App 跳过请求）
+            all.push({ album: al.name || "", name: path.basename(src), base: bn, thumb: thumbPathFor(sc, src),
                        caption: it.title || "", mtime });
           }
         }
@@ -1108,7 +1150,8 @@ function startServer(cfg){
             const bn = path.basename(src).replace(/\.[^.]+$/, "");
             let mtime = 0;
             try { mtime = fs.statSync(path.join(sc.siteRoot, src)).mtimeMs; } catch {}
-            albumRows.push({ album: an, name: path.basename(src), base: bn, thumb: bn + ".webp",
+            // v2.5.1：同上——视频封面是 <基名>_poster.webp，统一走查找函数
+            albumRows.push({ album: an, name: path.basename(src), base: bn, thumb: thumbPathFor(sc, src),
               caption: [it.title || "", it.desc || ""].filter(Boolean).join("\n"), mtime });
           }
         }

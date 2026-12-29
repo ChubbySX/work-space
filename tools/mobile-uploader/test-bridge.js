@@ -73,7 +73,9 @@ function cleanup(){ srv.close(); try { fs.unlinkSync(path.join(sibDir,"leak.txt"
       ok(!!withCover, "at least one album cover");
       const fp = path.join(__dirname, "..", "..", "content", ".thumbs", ...withCover.cover.split("/"));
       ok(fs.existsSync(fp), "cover file exists: " + withCover.cover);
-      r = await req("GET", "/thumb?p=" + encodeURIComponent(withCover.cover), null, null);
+      // v2.5.1：/thumb 早已加了鉴权（未带 token 一律 401），这条用例原来按免鉴权请求，
+      // 只是因为当时还没鉴权才一直绿。补上 token 才是在测「封面能不能取到」。
+      r = await req("GET", "/thumb?p=" + encodeURIComponent(withCover.cover), null, "t-ok");
       eq(r.code, 200, "thumb 200");
       ok(r.body.startsWith("RIFF") && r.body.indexOf("WEBP") > 0, "thumb is webp body");
     }
