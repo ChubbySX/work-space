@@ -24,6 +24,10 @@ const { HEAD_BYTES, fingerprintOfBuffer, fingerprintOfFile } = require("./finger
 // v2.3.0：回收站（#9）与「日常」待办/速查卡（#17/#18）的数据层
 const trash = require("./trash-store");
 const daily = require("./daily-store");
+// v2.6.0 场景 ①/②/⑤：订阅管家、储蓄目标、电脑互传的数据层
+const subsStore = require("./subs-store");
+const goalsStore = require("./goals-store");
+const transferStore = require("./transfer-store");
 // v2.5.0 全局搜索：六模块匹配的纯逻辑（不碰文件系统，便于单测）
 const searchLogic = require("./search-logic");
 
@@ -2909,6 +2913,211 @@ function startServer(cfg){
         const ok = daily.deleteKit(sc, kitId);
         return json(res, ok ? 200 : 404, ok ? { ok: true } : { error: "not found" });
       }
+    }
+
+    // ================= v2.6.0 场景 ①：订阅 / 会员管家 =================
+    if (req.method === "GET" && req.url.split("?")[0] === "/subs"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return json(res, 200, { ok: true, items: subsStore.readSubs(sc) });
+    }
+
+    if (req.method === "POST" && req.url.split("?")[0] === "/subs"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return readBody(req, res, async (j) => {
+        const it = subsStore.addSub(sc, j && j.name, j && j.amount, j && j.cycle, j && j.nextDate, {
+          id: j && j.id,
+          createdAt: j && j.createdAt,
+          active: j && j.active
+        });
+        if (!it) return json(res, 400, { error: "missing name or amount" });
+        json(res, 200, { ok: true, item: it });
+      });
+    }
+
+    {
+      const u0 = req.url.split("?")[0];
+      const subId = u0.startsWith("/subs/") ? decodeURIComponent(u0.slice("/subs/".length)) : null;
+      if (subId && req.method === "PATCH"){
+        if (!authed){ return deny(401, "unauthorized"); }
+        const sc = resolveSite(req);
+        return readBody(req, res, async (j) => {
+          const it = subsStore.updateSub(sc, subId, j || {});
+          if (!it) return json(res, 404, { error: "not found" });
+          json(res, 200, { ok: true, item: it });
+        });
+      }
+      if (subId && req.method === "DELETE"){
+        if (!authed){ return deny(401, "unauthorized"); }
+        const sc = resolveSite(req);
+        const ok = subsStore.deleteSub(sc, subId);
+        return json(res, ok ? 200 : 404, ok ? { ok: true } : { error: "not found" });
+      }
+    }
+
+    // ================= v2.6.0 场景 ②：储蓄目标 =================
+    if (req.method === "GET" && req.url.split("?")[0] === "/goals"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return json(res, 200, { ok: true, items: goalsStore.readGoals(sc), log: goalsStore.readLog(sc) });
+    }
+
+    if (req.method === "POST" && req.url.split("?")[0] === "/goals"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return readBody(req, res, async (j) => {
+        const it = goalsStore.addGoal(sc, j && j.name, j && j.target, {
+          id: j && j.id,
+          saved: j && j.saved,
+          icon: j && j.icon,
+          prio: j && j.prio,
+          createdAt: j && j.createdAt
+        });
+        if (!it) return json(res, 400, { error: "missing name or target" });
+        json(res, 200, { ok: true, item: it });
+      });
+    }
+
+    {
+      const u0 = req.url.split("?")[0];
+      const goalId = u0.startsWith("/goals/") ? decodeURIComponent(u0.slice("/goals/".length)) : null;
+      if (goalId && req.method === "PATCH"){
+        if (!authed){ return deny(401, "unauthorized"); }
+        const sc = resolveSite(req);
+        return readBody(req, res, async (j) => {
+          const it = goalsStore.updateGoal(sc, goalId, j || {});
+          if (!it) return json(res, 404, { error: "not found" });
+          json(res, 200, { ok: true, item: it });
+        });
+      }
+      if (goalId && req.method === "DELETE"){
+        if (!authed){ return deny(401, "unauthorized"); }
+        const sc = resolveSite(req);
+        const ok = goalsStore.deleteGoal(sc, goalId);
+        return json(res, ok ? 200 : 404, ok ? { ok: true } : { error: "not found" });
+      }
+    }
+
+    // POST /goals/:id/deposit — 存入（加钱 + 记一条流水）
+    {
+      const u0 = req.url.split("?")[0];
+      const m = u0.match(/^\/goals\/([^/]+)\/deposit$/);
+      if (m && req.method === "POST"){
+        if (!authed){ return deny(401, "unauthorized"); }
+        const sc = resolveSite(req);
+        return readBody(req, res, async (j) => {
+          const r = goalsStore.depositGoal(sc, decodeURIComponent(m[1]), j && j.amount, j && j.note);
+          if (!r) return json(res, 400, { error: "goal not found or bad amount" });
+          json(res, 200, { ok: true, goal: r.goal, logItem: r.logItem });
+        });
+      }
+    }
+
+    // ================= v2.6.0 场景 ⑤：电脑 ↔ 手机互传 =================
+    if (req.method === "GET" && req.url.split("?")[0] === "/transfer"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return json(res, 200, {
+        ok: true,
+        inbox: transferStore.listInbox(sc),
+        outbox: transferStore.listOutbox(sc)
+      });
+    }
+
+    // v2.6.0 场景 ⑤：POST /transfer/send?name=xxx — 手机把文件本体传给电脑
+    // 二进制 body 流式写入 transfer/outbox/，再登记到 _meta.json
+    if (req.method === "POST" && req.url.split("?")[0] === "/transfer/send"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const u = url(); if (!u) return deny(400, "bad uri");
+      const name = (u.searchParams.get("name") || "").trim();
+      if (!name){ return deny(400, "missing name"); }
+      const sc = resolveSite(req);
+      const target = transferStore.outboxDir(sc);
+      fs.mkdirSync(target, { recursive: true });
+      const safe = transferStore.safeName(name);
+      const outPath = path.join(target, safe);
+      const ws = fs.createWriteStream(outPath);
+      let size = 0, settled = false, tooBig = false;
+      ws.on("error", (e) => {
+        if (settled) return; settled = true;
+        json(res, 500, { error: String(e) });
+        try { req.destroy(); } catch {}
+      });
+      req.on("data", c => {
+        if (tooBig) return;
+        size += c.length;
+        if (size > maxRaw) {
+          tooBig = true;
+          try { ws.close(); } catch {}
+          try { fs.unlinkSync(outPath); } catch {}
+          try { res.writeHead(413, { "Content-Type": "application/json" }); res.end('{"error":"too large"}'); } catch {}
+          try { req.destroy(); } catch {}
+          return;
+        }
+        ws.write(c);
+      });
+      req.on("end", () => {
+        if (tooBig || settled) return;
+        settled = true;
+        ws.end(() => {
+          try {
+            const it = transferStore.addFile(sc, "outbox", safe, size, { from: "手机", to: "电脑" });
+            json(res, 200, { ok: true, item: it });
+          } catch (e) {
+            json(res, 500, { error: String(e) });
+          }
+        });
+      });
+      req.on("error", () => {
+        if (tooBig || settled) return; settled = true;
+        try { ws.close(); } catch {}
+      });
+      return;
+    }
+
+    // POST /transfer — 登记一条文件（文件本体走 /upload 或直接写盘）
+    if (req.method === "POST" && req.url.split("?")[0] === "/transfer"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return readBody(req, res, async (j) => {
+        const it = transferStore.addFile(sc, j && j.dir, j && j.name, j && j.size, {
+          id: j && j.id, from: j && j.from, to: j && j.to
+        });
+        if (!it) return json(res, 400, { error: "missing name" });
+        json(res, 200, { ok: true, item: it });
+      });
+    }
+
+    // GET /transfer/file?dir=inbox|outbox&id=xxx — 取文件本体
+    if (req.method === "GET" && req.url.split("?")[0] === "/transfer/file"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      const q = url();
+      const fp = transferStore.filePath(sc, (q && q.searchParams.get("dir")) || "inbox", (q && q.searchParams.get("id")) || "");
+      if (!fp) return deny(404, "not found");
+      return serveFileRange(req, res, fp);
+    }
+
+    // POST /transfer/recv — 标记已接收
+    if (req.method === "POST" && req.url.split("?")[0] === "/transfer/recv"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      return readBody(req, res, async (j) => {
+        const it = transferStore.markReceived(sc, j && j.id);
+        if (!it) return json(res, 404, { error: "not found" });
+        json(res, 200, { ok: true, item: it });
+      });
+    }
+
+    // DELETE /transfer?dir=inbox|outbox&id=xxx
+    if (req.method === "DELETE" && req.url.split("?")[0] === "/transfer"){
+      if (!authed){ return deny(401, "unauthorized"); }
+      const sc = resolveSite(req);
+      const q = url();
+      const fp = transferStore.removeFile(sc, (q && q.searchParams.get("dir")) || "inbox", (q && q.searchParams.get("id")) || "");
+      if (!fp) return json(res, 404, { error: "not found" });
+      json(res, 200, { ok: true });
     }
 
     if (req.method === "GET" && req.url.split("?")[0] === "/status"){
