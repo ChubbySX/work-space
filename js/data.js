@@ -135,6 +135,20 @@ window.SITE_DATA = {
     {
       "type": "album",
       "files": [
+        "content/daily/2026-12/学校里的最后一场雪.jpg"
+      ],
+      "descs": [
+        "学校里的最后一场雪"
+      ],
+      "thumb": "content/.thumbs/daily/2026-12/学校里的最后一场雪.webp",
+      "title": "2026-12",
+      "date": "",
+      "desc": "",
+      "size": "1 张"
+    },
+    {
+      "type": "album",
+      "files": [
         "content/daily/不爱出门的旅游/上海.jpg",
         "content/daily/不爱出门的旅游/上海外滩.jpg",
         "content/daily/不爱出门的旅游/云南的云.jpg",
@@ -740,5 +754,5 @@ window.SITE_DATA = {
       ]
     }
   ],
-  "version": "1.27.0.192"
+  "version": "1.27.1.193"
 };
